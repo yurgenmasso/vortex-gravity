@@ -1,7 +1,7 @@
 {
   "name": "vortex-gravity",
   "productName": "VORTEX Gravity",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Agente-first desktop app por Grupo Vórtice / VORTEX CORE",
   "author": "Grupo Vórtice - VORTEX CORE (Open Source)",
   "license": "MIT",
@@ -30,17 +30,15 @@
       "assets/vortex-logo.png",
       "assets/vortex-mark.png",
       "node_modules/**/*",
-      "package.json"
-    ],
-    "exclude": [
-      "make_branding.py",
-      "REPORTE_TECNICO.md",
-      ".github/**",
-      "assets/vortex_core_isologo_transparente.jpg",
-      "assets/vortex_core_isologo_transparente.png",
-      ".gitignore",
-      "LICENSE",
-      "README.md"
+      "package.json",
+      "!make_branding.py",
+      "!REPORTE_TECNICO.md",
+      "!.github/**",
+      "!assets/vortex_core_isologo_transparente.jpg",
+      "!assets/vortex_core_isologo_transparente.png",
+      "!.gitignore",
+      "!LICENSE",
+      "!README.md"
     ],
     "win": {
       "target": [
