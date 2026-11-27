@@ -1,0 +1,57 @@
+name: Release VORTEX Gravity
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versión a publicar (ej. 1.0.0)"
+        required: false
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 20 LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Instalar dependencias
+        run: npm install
+
+      - name: Compilar instalador NSIS y portable (Windows x64)
+        run: npx electron-builder --win --x64 --publish never
+
+      - name: Subir ejecutables como artefactos del workflow
+        uses: actions/upload-artifact@v4
+        with:
+          name: vortex-gravity-exes
+          path: dist/*.exe
+          if-no-files-found: error
+
+      - name: Publicar en GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          files: dist/*.exe
+          tag_name: ${{ github.event.inputs.version && format('v{0}', github.event.inputs.version) || github.ref_name }}
+          name: "VORTEX Gravity ${{ github.event.inputs.version || github.ref_name }}"
+          draft: false
+          prerelease: false
+          generate_release_notes: true

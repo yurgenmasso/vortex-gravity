@@ -1,0 +1,830 @@
+const { app, BrowserWindow, ipcMain, dialog, shell } = require("electron");
+const path = require("node:path");
+const fs = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const { URL } = require("node:url");
+
+const { TOOLS, MAX_ITERATIONS, executeTool, xmlFallbackSystemPrompt, resolveSafe } = require("./agent");
+
+const USER_DATA = app.getPath("userData");
+const CONFIG_PATH = path.join(USER_DATA, "config.json");
+const SESSIONS_DIR = path.join(USER_DATA, "sessions");
+
+let mainWindow = null;
+const streams = new Map(); // id -> { controller, aborted }
+let currentWorkspace = null;
+
+fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+
+function defaultConfig() {
+  return {
+    theme: "light",
+    activeModelId: null,
+    models: [
+      {
+        id: "ollama",
+        name: "Ollama (local)",
+        provider: "ollama",
+        baseUrl: "http://localhost:11434/v1",
+        apiKey: "",
+        models: [],
+        activeModel: null,
+      },
+      {
+        id: "lmstudio",
+        name: "LM Studio (local)",
+        provider: "lmstudio",
+        baseUrl: "http://localhost:1234/v1",
+        apiKey: "",
+        models: [],
+        activeModel: null,
+      },
+      {
+        id: "vllm",
+        name: "vLLM / Servidor propio",
+        provider: "vllm",
+        baseUrl: "",
+        apiKey: "",
+        models: [],
+        activeModel: null,
+      },
+      {
+        id: "openai",
+        name: "OpenAI",
+        provider: "openai",
+        baseUrl: "https://api.openai.com/v1",
+        apiKey: "",
+        models: [],
+        activeModel: null,
+      },
+      {
+        id: "openrouter",
+        name: "OpenRouter",
+        provider: "openrouter",
+        baseUrl: "https://openrouter.ai/api/v1",
+        apiKey: "",
+        models: [],
+        activeModel: null,
+      },
+      {
+        id: "gemini",
+        name: "Google Gemini (OpenAI compat)",
+        provider: "gemini",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
+        apiKey: "",
+        models: [],
+        activeModel: null,
+      },
+      {
+        id: "groq",
+        name: "Groq",
+        provider: "groq",
+        baseUrl: "https://api.groq.com/openai/v1",
+        apiKey: "",
+        models: [],
+        activeModel: null,
+      },
+      {
+        id: "deepseek",
+        name: "DeepSeek",
+        provider: "deepseek",
+        baseUrl: "https://api.deepseek.com/v1",
+        apiKey: "",
+        models: [],
+        activeModel: null,
+      },
+      {
+        id: "anthropic",
+        name: "Anthropic (native/compat)",
+        provider: "anthropic",
+        baseUrl: "https://api.anthropic.com/v1",
+        apiKey: "",
+        models: [],
+        activeModel: null,
+      },
+      {
+        id: "custom",
+        name: "Personalizado (cualquier Base URL)",
+        provider: "custom",
+        baseUrl: "",
+        apiKey: "",
+        models: [],
+        activeModel: null,
+      },
+    ],
+    sessions: [],
+  };
+}
+
+function readConfig() {
+  try {
+    if (!fs.existsSync(CONFIG_PATH)) return defaultConfig();
+    const raw = fs.readFileSync(CONFIG_PATH, "utf8");
+    const cfg = JSON.parse(raw);
+    const def = defaultConfig();
+    return { ...def, ...cfg, models: cfg.models || def.models, sessions: cfg.sessions || [] };
+  } catch (e) {
+    return defaultConfig();
+  }
+}
+
+function writeConfig(cfg) {
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), "utf8");
+  return { ok: true };
+}
+
+function sessionPath(id) {
+  return path.join(SESSIONS_DIR, `${id}.json`);
+}
+
+function makeId() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+// ---------- Ventana ----------
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1200,
+    height: 800,
+    minWidth: 900,
+    minHeight: 600,
+    title: "VORTEX Gravity",
+    titleBarStyle: "hidden",
+    titleBarOverlay: {
+      color: "#f7f7f9",
+      symbolColor: "#18181b",
+      height: 36,
+    },
+    icon: path.join(__dirname, "..", "assets", "icon.ico"),
+    webPreferences: {
+      preload: path.join(__dirname, "..", "preload", "index.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: true,
+    },
+  });
+
+  mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+}
+
+app.whenReady().then(createWindow);
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
+
+app.on("activate", () => {
+  if (BrowserWindow.getAllWindows().length === 0) createWindow();
+});
+
+// ---------- IPC: configuracion ----------
+ipcMain.handle("config:get", () => readConfig());
+ipcMain.handle("config:set", (_, cfg) => writeConfig(cfg));
+
+// ---------- IPC: modelos ----------
+ipcMain.handle("models:list", async (_, { baseUrl, apiKey }) => {
+  try {
+    const url = new URL("/models", baseUrl || "http://localhost:11434/v1").toString();
+    const headers = { Accept: "application/json" };
+    if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    const res = await fetch(url, { headers, signal: controller.signal });
+    clearTimeout(timeout);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const list = (data.data || data.models || []).map((m) => m.id || m);
+    return { ok: true, models: list };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle("models:test", async (_, { baseUrl, apiKey }) => {
+  const start = Date.now();
+  try {
+    const url = new URL("/models", baseUrl || "http://localhost:11434/v1").toString();
+    const headers = { Accept: "application/json" };
+    if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    await fetch(url, { headers, signal: controller.signal });
+    clearTimeout(timeout);
+    return { ok: true, ms: Date.now() - start };
+  } catch (e) {
+    return { ok: false, ms: Date.now() - start, error: e.message };
+  }
+});
+
+// ---------- IPC: chat streaming ----------
+function buildBody(model, messages, apiKey) {
+  const body = {
+    model,
+    messages,
+    stream: true,
+    temperature: 0.7,
+    max_tokens: 4096,
+  };
+  // Anthropic native usa otro esquema; si no hay /chat/completions, se asume OpenAI-compat.
+  return body;
+}
+
+ipcMain.handle("chat:stream", async (event, { id, model, baseUrl, apiKey, messages }) => {
+  if (streams.has(id)) streams.get(id).aborted = true;
+  const controller = new AbortController();
+  streams.set(id, { controller, aborted: false });
+
+  const sender = event.sender;
+
+  (async () => {
+    try {
+      const url = new URL("/chat/completions", baseUrl || "http://localhost:11434/v1").toString();
+      const headers = {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+        "Cache-Control": "no-cache",
+      };
+      if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+      const body = buildBody(model, messages, apiKey);
+
+      const res = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const txt = await res.text();
+        sender.send("chat:error", id, `HTTP ${res.status}: ${txt}`);
+        streams.delete(id);
+        return;
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) {
+          if (streams.get(id).aborted) {
+            sender.send("chat:end", id, true);
+            streams.delete(id);
+            return;
+          }
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const payload = trimmed.slice(5).trim();
+          if (payload === "[DONE]") continue;
+          try {
+            const json = JSON.parse(payload);
+            const choice = json.choices && json.choices[0];
+            const delta = choice && choice.delta ? choice.delta : {};
+            const content = delta.content || "";
+            const role = delta.role || "";
+            if (content || role) {
+              sender.send("chat:chunk", id, { content, role, done: false });
+            }
+          } catch (_) {
+            // ignorar lineas de datos mal formadas
+          }
+        }
+      }
+
+      sender.send("chat:end", id, false);
+    } catch (e) {
+      if (e.name === "AbortError") {
+        sender.send("chat:end", id, true);
+      } else {
+        sender.send("chat:error", id, e.message);
+      }
+    } finally {
+      streams.delete(id);
+    }
+  })();
+
+  return { ok: true };
+});
+
+ipcMain.handle("chat:abort", (_, { id }) => {
+  const entry = streams.get(id);
+  if (entry) {
+    entry.aborted = true;
+    entry.controller.abort();
+  }
+  const pending = confirmPending.get(id);
+  if (pending) pending.aborted = true;
+  return { ok: true };
+});
+
+// ---------- IPC: agente multi-paso ----------
+const confirmPending = new Map(); // id -> { resolve, reject, aborted, tool }
+const agentSessions = new Map(); // id -> { messages, mode, workspace, iteration, model, baseUrl, apiKey }
+
+function parseToolCalls(text) {
+  // OpenAI-style tool_calls in content (rare in streaming) - try JSON blocks first
+  const calls = [];
+  const xmlRegex = /🔧\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*(\{[\s\S]*?\})\s*\}🔧/g;
+  let m;
+  while ((m = xmlRegex.exec(text)) !== null) {
+    try {
+      calls.push({ name: m[1], arguments: JSON.parse(m[2]) });
+    } catch (_) {}
+  }
+  return calls;
+}
+
+function buildAgentMessages(systemPrompt, messages) {
+  return [
+    { role: "system", content: systemPrompt },
+    ...messages,
+  ];
+}
+
+async function callModelStream({ sender, id, model, baseUrl, apiKey, messages, signal, onChunk, onDone, onError }) {
+  const url = new URL("/chat/completions", baseUrl || "http://localhost:11434/v1").toString();
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+    "Cache-Control": "no-cache",
+  };
+  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+  const body = { model, messages, stream: true, temperature: 0.7, max_tokens: 4096 };
+
+  let res;
+  try {
+    res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal });
+  } catch (e) {
+    onError(e.message);
+    return;
+  }
+  if (!res.ok) {
+    const txt = await res.text();
+    onError(`HTTP ${res.status}: ${txt}`);
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let fullContent = "";
+  let fullRole = "";
+
+  try {
+    while (true) {
+      if (signal.aborted) { onDone(true); return; }
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        if (signal.aborted) { onDone(true); return; }
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const payload = trimmed.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        try {
+          const json = JSON.parse(payload);
+          const choice = json.choices && json.choices[0];
+          const delta = choice && choice.delta ? choice.delta : {};
+          const content = delta.content || "";
+          const role = delta.role || "";
+          if (content) { fullContent += content; onChunk({ content, role, done: false }); }
+          if (role) fullRole = role;
+        } catch (_) {}
+      }
+    }
+    onDone(false, fullContent, fullRole);
+  } catch (e) {
+    onError(e.message);
+  }
+}
+
+ipcMain.handle("chat:agent", async (event, { id, model, baseUrl, apiKey, messages, mode, workspace }) => {
+  const sender = event.sender;
+  const controller = new AbortController();
+  streams.set(id, { controller, aborted: false });
+
+  const session = {
+    messages: [...messages],
+    mode,
+    workspace: workspace || currentWorkspace,
+    iteration: 0,
+    model, baseUrl, apiKey,
+  };
+  agentSessions.set(id, session);
+
+  (async () => {
+    try {
+      while (session.iteration < MAX_ITERATIONS) {
+        session.iteration++;
+        const systemPrompt = mode === "Plan"
+          ? xmlFallbackSystemPrompt("Plan")
+          : mode === "Code"
+            ? xmlFallbackSystemPrompt("Code")
+            : xmlFallbackSystemPrompt("Ask");
+
+        const agentMessages = buildAgentMessages(systemPrompt, session.messages);
+        let collectedContent = "";
+        let collectedRole = "";
+
+        await new Promise((resolve) => {
+          callModelStream({
+            sender, id, model, baseUrl, apiKey, messages: agentMessages,
+            signal: controller.signal,
+            onChunk: (chunk) => {
+              if (chunk.content) sender.send("agent:chunk", id, chunk.content);
+              collectedContent += chunk.content || "";
+              if (chunk.role) collectedRole = chunk.role;
+            },
+            onDone: (aborted, content, role) => {
+              if (aborted) { resolve(); return; }
+              collectedContent = content || collectedContent;
+              collectedRole = role || collectedRole;
+              resolve();
+            },
+            onError: (err) => {
+              sender.send("agent:error", id, err);
+              resolve();
+            },
+          });
+        });
+
+        if (controller.signal.aborted) break;
+
+        const toolCalls = parseToolCalls(collectedContent);
+        if (toolCalls.length === 0) {
+          // No tools: final answer
+          if (collectedContent.trim()) {
+            session.messages.push({ role: collectedRole || "assistant", content: collectedContent });
+          }
+          sender.send("agent:end", id, false);
+          agentSessions.delete(id);
+          streams.delete(id);
+          return;
+        }
+
+        // Tool calls found
+        if (mode === "Plan") {
+          // Present plan for approval
+          sender.send("agent:plan", id, collectedContent);
+          agentSessions.delete(id);
+          streams.delete(id);
+          return;
+        }
+
+        // Code mode: execute tools
+        for (const call of toolCalls) {
+          if (controller.signal.aborted) break;
+          sender.send("agent:tool_call", id, call.name, call.arguments);
+
+          // Manual confirmation
+          const cfg = readConfig();
+          const isManual = cfg.autoConfirm === false;
+          if (isManual) {
+            const pending = { resolve: null, reject: null, aborted: false, tool: call };
+            const p = new Promise((res, rej) => { pending.resolve = res; pending.reject = rej; });
+            confirmPending.set(id, pending);
+            sender.send("agent:tool_confirm", id, call.name, call.arguments);
+            await p;
+            confirmPending.delete(id);
+            if (pending.aborted) {
+              sender.send("agent:end", id, true);
+              agentSessions.delete(id);
+              streams.delete(id);
+              return;
+            }
+          }
+
+          const result = executeTool(call.name, call.arguments, session.workspace);
+          sender.send("agent:tool_result", id, call.name, result);
+          session.messages.push({ role: "assistant", content: `🔧{"name":"${call.name}","arguments":${JSON.stringify(call.arguments)}}🔧` });
+          session.messages.push({ role: "tool", content: JSON.stringify(result), name: call.name });
+        }
+      }
+
+      if (session.iteration >= MAX_ITERATIONS) {
+        sender.send("agent:end", id, false);
+      }
+    } catch (e) {
+      sender.send("agent:error", id, e.message);
+    } finally {
+      agentSessions.delete(id);
+      streams.delete(id);
+    }
+  })();
+
+  return { ok: true };
+});
+
+ipcMain.handle("chat:agent:confirm", (_, { id, approved }) => {
+  const pending = confirmPending.get(id);
+  if (!pending) return { ok: false, error: "No hay confirmación pendiente" };
+  pending.aborted = !approved;
+  if (approved) pending.resolve();
+  else pending.reject(new Error("Rechazado por el usuario"));
+  return { ok: true };
+});
+
+ipcMain.handle("chat:agent:approve", async (event, { id, plan }) => {
+  const sender = event.sender;
+  const session = agentSessions.get(id);
+  if (!session) {
+    // Create new session from plan
+    const cfg = readConfig();
+    const active = cfg.models.find((m) => m.id === cfg.activeModelId) || {};
+    agentSessions.set(id, {
+      messages: [{ role: "user", content: plan }],
+      mode: "Code",
+      workspace: session ? session.workspace : currentWorkspace,
+      iteration: 0,
+      model: active.models?.[active.activeModel] || "",
+      baseUrl: active.baseUrl || "",
+      apiKey: active.apiKey || "",
+    });
+  } else {
+    session.mode = "Code";
+    session.messages.push({ role: "user", content: `PLAN APROBADO:\n${plan}` });
+  }
+
+  // Re-run the agent loop for this id
+  const s = agentSessions.get(id);
+  const controller = new AbortController();
+  streams.set(id, { controller, aborted: false });
+
+  (async () => {
+    try {
+      while (s.iteration < MAX_ITERATIONS) {
+        s.iteration++;
+        const systemPrompt = xmlFallbackSystemPrompt("Code");
+        const agentMessages = buildAgentMessages(systemPrompt, s.messages);
+        let collectedContent = "";
+        let collectedRole = "";
+
+        await new Promise((resolve) => {
+          callModelStream({
+            sender, id, model: s.model, baseUrl: s.baseUrl, apiKey: s.apiKey, messages: agentMessages,
+            signal: controller.signal,
+            onChunk: (chunk) => {
+              if (chunk.content) sender.send("agent:chunk", id, chunk.content);
+              collectedContent += chunk.content || "";
+              if (chunk.role) collectedRole = chunk.role;
+            },
+            onDone: (aborted) => { if (!aborted) resolve(); },
+            onError: (err) => { sender.send("agent:error", id, err); resolve(); },
+          });
+        });
+
+        if (controller.signal.aborted) break;
+        const toolCalls = parseToolCalls(collectedContent);
+        if (toolCalls.length === 0) {
+          if (collectedContent.trim()) {
+            s.messages.push({ role: collectedRole || "assistant", content: collectedContent });
+          }
+          sender.send("agent:end", id, false);
+          agentSessions.delete(id);
+          streams.delete(id);
+          return;
+        }
+
+        for (const call of toolCalls) {
+          if (controller.signal.aborted) break;
+          sender.send("agent:tool_call", id, call.name, call.arguments);
+          const result = executeTool(call.name, call.arguments, s.workspace);
+          sender.send("agent:tool_result", id, call.name, result);
+          s.messages.push({ role: "assistant", content: `🔧{"name":"${call.name}","arguments":${JSON.stringify(call.arguments)}}🔧` });
+          s.messages.push({ role: "tool", content: JSON.stringify(result), name: call.name });
+        }
+      }
+      sender.send("agent:end", id, false);
+    } catch (e) {
+      sender.send("agent:error", id, e.message);
+    } finally {
+      agentSessions.delete(id);
+      streams.delete(id);
+    }
+  })();
+
+  return { ok: true };
+});
+
+// ---------- IPC: sesiones ----------
+ipcMain.handle("session:list", () => {
+  const cfg = readConfig();
+  return cfg.sessions || [];
+});
+
+ipcMain.handle("session:get", (_, id) => {
+  try {
+    const raw = fs.readFileSync(sessionPath(id), "utf8");
+    return JSON.parse(raw);
+  } catch (e) {
+    return null;
+  }
+});
+
+ipcMain.handle("session:save", (_, session) => {
+  const id = session.id || makeId();
+  const record = {
+    id,
+    title: session.title || "Nueva sesi\u00f3n",
+    updatedAt: session.updatedAt || Date.now(),
+    messages: session.messages || [],
+    workspace: session.workspace || null,
+  };
+  fs.writeFileSync(sessionPath(id), JSON.stringify(record, null, 2), "utf8");
+
+  const cfg = readConfig();
+  const existing = cfg.sessions.findIndex((s) => s.id === id);
+  const entry = { id, title: record.title, updatedAt: record.updatedAt };
+  if (existing >= 0) cfg.sessions[existing] = entry;
+  else cfg.sessions.unshift(entry);
+  writeConfig(cfg);
+  return { id, ok: true };
+});
+
+ipcMain.handle("session:delete", (_, id) => {
+  try { fs.unlinkSync(sessionPath(id)); } catch (_) {}
+  const cfg = readConfig();
+  cfg.sessions = cfg.sessions.filter((s) => s.id !== id);
+  writeConfig(cfg);
+  return { ok: true };
+});
+
+// ---------- IPC: workspace ----------
+ipcMain.handle("workspace:open", async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ["openDirectory", "createDirectory"],
+    title: "Seleccionar carpeta del workspace",
+  });
+  if (result.canceled) return null;
+  currentWorkspace = result.filePaths[0];
+  return currentWorkspace;
+});
+
+// ---------- IPC: controles de ventana ----------
+ipcMain.handle("window:minimize", () => mainWindow && mainWindow.minimize());
+ipcMain.handle("window:maximize", () => {
+  if (!mainWindow) return;
+  mainWindow.isMaximized() ? mainWindow.unmaximize() : mainWindow.maximize();
+});
+ipcMain.handle("window:close", () => mainWindow && mainWindow.close());
+
+ipcMain.handle("shell:openExternal", async (_, url) => {
+  await shell.openExternal(url);
+});
+
+// ---------- IPC: Files (árbol, leer, escribir) ----------
+function walkDir(dir, base) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+  catch (e) { return []; }
+  const out = [];
+  for (const e of entries) {
+    if (e.name.startsWith(".") && e.name !== ".") continue;
+    if (e.name === "node_modules") continue;
+    const full = path.join(dir, e.name);
+    const rel = path.join(base, e.name);
+    if (e.isDirectory()) {
+      out.push({ name: e.name, path: rel, type: "dir", children: walkDir(full, rel) });
+    } else {
+      out.push({ name: e.name, path: rel, type: "file" });
+    }
+  }
+  out.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === "dir" ? -1 : 1));
+  return out;
+}
+
+ipcMain.handle("files:tree", (_, workspace) => {
+  const ws = workspace || currentWorkspace;
+  if (!ws) return { ok: false, error: "Sin workspace" };
+  return { ok: true, tree: walkDir(ws, ".") };
+});
+
+ipcMain.handle("files:read", async (_, { workspace, filePath }) => {
+  const ws = workspace || currentWorkspace;
+  if (!ws) return { ok: false, error: "Sin workspace" };
+  const safe = resolveSafe(ws, filePath);
+  if (!safe.ok) return { ok: false, error: "Ruta fuera del workspace" };
+  try {
+    const content = fs.readFileSync(safe.resolved, "utf8");
+    return { ok: true, content };
+  } catch (e) { return { ok: false, error: e.message }; }
+});
+
+ipcMain.handle("files:write", async (_, { workspace, filePath, content }) => {
+  const ws = workspace || currentWorkspace;
+  if (!ws) return { ok: false, error: "Sin workspace" };
+  const safe = resolveSafe(ws, filePath);
+  if (!safe.ok) return { ok: false, error: "Ruta fuera del workspace" };
+  try {
+    fs.mkdirSync(path.dirname(safe.resolved), { recursive: true });
+    fs.writeFileSync(safe.resolved, content, "utf8");
+    return { ok: true };
+  } catch (e) { return { ok: false, error: e.message }; }
+});
+
+// ---------- IPC: Terminal ----------
+const terminalProcs = new Map(); // id -> { proc, chunks: string[] }
+
+ipcMain.handle("terminal:spawn", (_, { id, workspace, shell: sh = "powershell.exe" }) => {
+  const ws = workspace || currentWorkspace;
+  if (!ws) return { ok: false, error: "Sin workspace" };
+  if (terminalProcs.has(id)) return { ok: false, error: "Terminal ya existe" };
+  const proc = require("node:child_process").spawn(sh, [], { cwd: ws, shell: true });
+  const chunks = [];
+  proc.stdout.on("data", (d) => chunks.push(d.toString()));
+  proc.stderr.on("data", (d) => chunks.push(d.toString()));
+  proc.on("close", () => terminalProcs.delete(id));
+  terminalProcs.set(id, { proc, chunks, shell: sh });
+  return { ok: true, id };
+});
+
+ipcMain.handle("terminal:send", (_, { id, data }) => {
+  const t = terminalProcs.get(id);
+  if (!t) return { ok: false, error: "Terminal no encontrada" };
+  t.proc.stdin.write(data);
+  return { ok: true };
+});
+
+ipcMain.handle("terminal:kill", (_, { id }) => {
+  const t = terminalProcs.get(id);
+  if (!t) return { ok: false, error: "Terminal no encontrada" };
+  try { t.proc.kill(); } catch (_) {}
+  terminalProcs.delete(id);
+  return { ok: true };
+});
+
+ipcMain.handle("terminal:read", (_, { id }) => {
+  const t = terminalProcs.get(id);
+  if (!t) return { ok: false, error: "Terminal no encontrada" };
+  const out = t.chunks.join("");
+  t.chunks = [];
+  return { ok: true, output: out };
+});
+
+// ---------- IPC: Changes ----------
+ipcMain.handle("changes:list", (_, workspace) => {
+  const ws = workspace || currentWorkspace;
+  if (!ws) return { ok: false, error: "Sin workspace" };
+  const tree = walkDir(ws, ".");
+  const files = [];
+  function collect(nodes) {
+    for (const n of nodes) {
+      if (n.type === "file") files.push(n.path);
+      if (n.children) collect(n.children);
+    }
+  }
+  collect(tree);
+  return { ok: true, files };
+});
+
+ipcMain.handle("changes:diff", async (_, { workspace, filePath }) => {
+  const ws = workspace || currentWorkspace;
+  if (!ws) return { ok: false, error: "Sin workspace" };
+  const safe = resolveSafe(ws, filePath);
+  if (!safe.ok) return { ok: false, error: "Ruta fuera del workspace" };
+  try {
+    let diff = "";
+    try { diff = execFileSync("git", ["diff", "--", filePath], { cwd: ws, encoding: "utf8" }); }
+    catch (_) { diff = "(no hay historial git o archivo no versionado)"; }
+    return { ok: true, diff };
+  } catch (e) { return { ok: false, error: e.message }; }
+});
+
+const { pathToFileURL } = require("node:url");
+
+function isPackaged() {
+  return app.isPackaged || process.env.NODE_ENV === "production";
+}
+
+function resourcesAssetsDir() {
+  return path.join(process.resourcesPath, "assets");
+}
+
+function resourcesMonacoDir() {
+  return path.join(process.resourcesPath, "monaco", "vs");
+}
+
+function devAssetsDir() {
+  return path.join(__dirname, "..", "assets");
+}
+
+ipcMain.handle("asset:getUrl", (_, name) => {
+  const dir = isPackaged() ? resourcesAssetsDir() : devAssetsDir();
+  return pathToFileURL(path.join(dir, name)).href;
+});
+
+ipcMain.handle("asset:getMonacoBaseUrl", () => {
+  const dir = isPackaged() ? resourcesMonacoDir() : path.join(__dirname, "..", "..", "node_modules", "monaco-editor", "min", "vs");
+  return pathToFileURL(dir).href + "/";
+});

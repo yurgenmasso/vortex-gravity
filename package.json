@@ -1,0 +1,74 @@
+{
+  "name": "vortex-gravity",
+  "productName": "VORTEX Gravity",
+  "version": "1.0.0",
+  "description": "Agente-first desktop app por Grupo Vórtice / VORTEX CORE",
+  "author": "Grupo Vórtice - VORTEX CORE (Open Source)",
+  "license": "MIT",
+  "main": "src/main/index.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron .",
+    "pack": "electron-builder --dir",
+    "dist": "electron-builder"
+  },
+  "build": {
+    "appId": "com.grupovortice.vortexgravity",
+    "productName": "VORTEX Gravity",
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/monaco-editor/**",
+      "assets/**"
+    ],
+    "extraResources": [
+      { "from": "assets", "to": "assets", "filter": ["**/*"] },
+      { "from": "node_modules/monaco-editor/min", "to": "monaco", "filter": ["**/*"] }
+    ],
+    "files": [
+      "src/**/*",
+      "assets/icon.ico",
+      "assets/vortex-logo.png",
+      "assets/vortex-mark.png",
+      "node_modules/**/*",
+      "package.json"
+    ],
+    "exclude": [
+      "make_branding.py",
+      "REPORTE_TECNICO.md",
+      ".github/**",
+      "assets/vortex_core_isologo_transparente.jpg",
+      "assets/vortex_core_isologo_transparente.png",
+      ".gitignore",
+      "LICENSE",
+      "README.md"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "assets/icon.ico",
+      "publisherName": "Grupo Vórtice"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "VORTEX Gravity",
+      "installerIcon": "assets/icon.ico",
+      "uninstallerIcon": "assets/icon.ico",
+      "artifactName": "VORTEX-Gravity-${os}-${arch}-${version}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "VORTEX-Gravity-${os}-${arch}-${version}-portable.${ext}"
+    }
+  },
+  "devDependencies": {
+    "electron": "^29.0.0",
+    "electron-builder": "^24.13.3"
+  },
+  "dependencies": {
+    "monaco-editor": "^0.47.0"
+  }
+}

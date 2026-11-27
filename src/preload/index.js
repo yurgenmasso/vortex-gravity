@@ -1,0 +1,66 @@
+const { contextBridge, ipcRenderer } = require("electron");
+
+contextBridge.exposeInMainWorld("ogApi", {
+  config: {
+    get: () => ipcRenderer.invoke("config:get"),
+    set: (cfg) => ipcRenderer.invoke("config:set", cfg),
+  },
+  models: {
+    list: (opts) => ipcRenderer.invoke("models:list", opts),
+    test: (opts) => ipcRenderer.invoke("models:test", opts),
+  },
+  chat: {
+    stream: (payload) => ipcRenderer.invoke("chat:stream", payload),
+    agent: (payload) => ipcRenderer.invoke("chat:agent", payload),
+    agentConfirm: (id, approved) => ipcRenderer.invoke("chat:agent:confirm", id, approved),
+    agentApprove: (id, plan) => ipcRenderer.invoke("chat:agent:approve", id, plan),
+    abort: (id) => ipcRenderer.invoke("chat:abort", id),
+    onChunk: (cb) => ipcRenderer.on("chat:chunk", (_, id, chunk) => cb(id, chunk)),
+    onEnd: (cb) => ipcRenderer.on("chat:end", (_, id, aborted) => cb(id, aborted)),
+    onError: (cb) => ipcRenderer.on("chat:error", (_, id, err) => cb(id, err)),
+    onAgentChunk: (cb) => ipcRenderer.on("agent:chunk", (_, id, text) => cb(id, text)),
+    onAgentToolCall: (cb) => ipcRenderer.on("agent:tool_call", (_, id, name, args) => cb(id, name, args)),
+    onAgentToolResult: (cb) => ipcRenderer.on("agent:tool_result", (_, id, name, result) => cb(id, name, result)),
+    onAgentPlan: (cb) => ipcRenderer.on("agent:plan", (_, id, plan) => cb(id, plan)),
+    onAgentToolConfirm: (cb) => ipcRenderer.on("agent:tool_confirm", (_, id, name, args) => cb(id, name, args)),
+    onAgentEnd: (cb) => ipcRenderer.on("agent:end", (_, id, aborted) => cb(id, aborted)),
+    onAgentError: (cb) => ipcRenderer.on("agent:error", (_, id, err) => cb(id, err)),
+    off: (channel) => ipcRenderer.removeAllListeners(channel),
+  },
+  session: {
+    list: () => ipcRenderer.invoke("session:list"),
+    get: (id) => ipcRenderer.invoke("session:get", id),
+    save: (s) => ipcRenderer.invoke("session:save", s),
+    delete: (id) => ipcRenderer.invoke("session:delete", id),
+  },
+  workspace: {
+    open: () => ipcRenderer.invoke("workspace:open"),
+  },
+  files: {
+    tree: (workspace) => ipcRenderer.invoke("files:tree", { workspace }),
+    read: (opts) => ipcRenderer.invoke("files:read", opts),
+    write: (opts) => ipcRenderer.invoke("files:write", opts),
+  },
+  changes: {
+    list: (workspace) => ipcRenderer.invoke("changes:list", { workspace }),
+    diff: (opts) => ipcRenderer.invoke("changes:diff", opts),
+  },
+  terminal: {
+    spawn: (opts) => ipcRenderer.invoke("terminal:spawn", opts),
+    send: (opts) => ipcRenderer.invoke("terminal:send", opts),
+    kill: (opts) => ipcRenderer.invoke("terminal:kill", opts),
+    read: (opts) => ipcRenderer.invoke("terminal:read", opts),
+  },
+  window: {
+    minimize: () => ipcRenderer.invoke("window:minimize"),
+    maximize: () => ipcRenderer.invoke("window:maximize"),
+    close: () => ipcRenderer.invoke("window:close"),
+  },
+  shell: {
+    openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
+  },
+  asset: {
+    getUrl: (name) => ipcRenderer.invoke("asset:getUrl", name),
+    getMonacoBaseUrl: () => ipcRenderer.invoke("asset:getMonacoBaseUrl"),
+  },
+});
