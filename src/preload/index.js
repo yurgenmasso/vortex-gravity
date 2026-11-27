@@ -51,6 +51,12 @@ contextBridge.exposeInMainWorld("ogApi", {
     kill: (opts) => ipcRenderer.invoke("terminal:kill", opts),
     read: (opts) => ipcRenderer.invoke("terminal:read", opts),
   },
+  audio: {
+    transcribe: (opts) => ipcRenderer.invoke("audio:transcribe", opts),
+  },
+  app: {
+    version: () => ipcRenderer.invoke("app:version"),
+  },
   window: {
     minimize: () => ipcRenderer.invoke("window:minimize"),
     maximize: () => ipcRenderer.invoke("window:maximize"),

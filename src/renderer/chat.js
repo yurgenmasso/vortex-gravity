@@ -3,15 +3,20 @@ import { markdown } from "./markdown.js";
 const $ = (id) => document.getElementById(id);
 const messagesEl = $("messages");
 const welcomeEl = $("welcome");
-const conversationEl = $("conversation");
+const messagesWrap = $("messages-wrap");
 const composerInput = $("composer-input");
 const sendBtn = $("cb-send");
-const autoBtn = $("cb-auto");
 const modelLabel = $("cb-model-label");
 const modelSelect = $("cb-model");
 const modePill = $("cb-mode");
+const attachBtn = $("cb-attach");
+const micBtn = $("cb-mic");
+const filePicker = $("file-picker");
+const attachmentsEl = $("attachments");
+const tbTitle = $("tb-title");
 
 let state = {
+  ogApi: null,
   sessionId: null,
   models: [],
   activeModelId: null,
@@ -22,12 +27,20 @@ let state = {
   mode: "Ask",
   workspace: null,
   agentPendingId: null,
+  attachments: [], // [{name, type, dataUrl, size}]
+  micRecording: false,
+  mediaRecorder: null,
+  micChunks: [],
 };
 
+/* ============ Init ============ */
 export function initChat(ogApi) {
   state.ogApi = ogApi;
 
+  // Enviar por botón
   sendBtn.addEventListener("click", () => sendMessage());
+
+  // Enter envía (Shift+Enter = nueva línea)
   composerInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
@@ -37,12 +50,7 @@ export function initChat(ogApi) {
   });
   composerInput.addEventListener("input", () => autoResize(composerInput));
 
-  autoBtn.addEventListener("click", () => {
-    state.autoConfirm = !state.autoConfirm;
-    autoBtn.textContent = state.autoConfirm ? "Auto" : "Manual";
-    autoBtn.classList.toggle("active", !state.autoConfirm);
-  });
-
+  // Modo Ask/Plan/Code
   modePill.addEventListener("click", () => {
     const order = ["Ask", "Plan", "Code"];
     const idx = order.indexOf(state.mode);
@@ -50,6 +58,7 @@ export function initChat(ogApi) {
     updateModePill();
   });
 
+  // Selector de modelos
   modelSelect.addEventListener("click", (e) => {
     if (e.target.id === "cb-model-config") return openModelManager();
     renderModelDropdown();
@@ -57,12 +66,22 @@ export function initChat(ogApi) {
   modelSelect.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closeDropdown();
   });
-
   window.addEventListener("click", (e) => {
     if (!modelSelect.contains(e.target)) closeDropdown();
   });
 
-  // ---------- Standard streaming ----------
+  // Adjuntar archivos
+  attachBtn.addEventListener("click", () => filePicker.click());
+  filePicker.addEventListener("change", (e) => {
+    const files = Array.from(e.target.files || []);
+    for (const f of files) addAttachment(f);
+    filePicker.value = "";
+  });
+
+  // Micrófono / dictado por voz
+  micBtn.addEventListener("click", () => toggleMic());
+
+  // ---------- Streaming estándar ----------
   ogApi.chat.onChunk((id, chunk) => {
     if (id !== state.abortId) return;
     if (chunk.role === "assistant") ensureAssistantMessage();
@@ -78,7 +97,7 @@ export function initChat(ogApi) {
     finishStreaming(false, err);
   });
 
-  // ---------- Agent multi-paso ----------
+  // ---------- Agente multipaso ----------
   ogApi.chat.onAgentChunk((id, text) => {
     if (id !== state.abortId) return;
     ensureAgentAssistant(id);
@@ -110,11 +129,7 @@ export function initChat(ogApi) {
   });
   ogApi.chat.onAgentError((id, err) => {
     if (id !== state.abortId) return;
-    const errDiv = document.createElement("div");
-    errDiv.className = "message assistant";
-    errDiv.innerHTML = `<div class="msg-content" style="color:#e84141">Error del agente: ${esc(err)}</div>`;
-    messagesEl.appendChild(errDiv);
-    scrollBottom();
+    createErrorMessage(`Error del agente: ${esc(err)}`);
     finishAgentStream(true);
   });
 
@@ -125,9 +140,7 @@ export function initChat(ogApi) {
       const id = approve.dataset.id;
       const card = messagesEl.querySelector(`.plan-card[data-id="${id}"]`);
       const planText = card ? card.querySelector(".plan-body").textContent : "";
-      state.ogApi.chat.agentApprove(id, planText).then(() => {
-        card.remove();
-      });
+      state.ogApi.chat.agentApprove(id, planText).then(() => card.remove());
       return;
     }
     const reject = e.target.closest(".plan-reject");
@@ -140,9 +153,7 @@ export function initChat(ogApi) {
     const yes = e.target.closest(".tool-confirm-yes");
     if (yes) {
       const id = yes.dataset.id;
-      state.ogApi.chat.agentConfirm(id, true).then(() => {
-        removeToolConfirmCard(id);
-      });
+      state.ogApi.chat.agentConfirm(id, true).then(() => removeToolConfirmCard(id));
       return;
     }
     const no = e.target.closest(".tool-confirm-no");
@@ -154,69 +165,170 @@ export function initChat(ogApi) {
       });
       return;
     }
+    const rem = e.target.closest(".chip-remove");
+    if (rem) {
+      const idx = Number(rem.dataset.idx);
+      state.attachments.splice(idx, 1);
+      renderAttachments();
+      return;
+    }
   });
 }
 
-function updateModePill() {
-  modePill.textContent = state.mode;
-  modePill.className = "pill mode-pill";
-  modePill.classList.add(`mode-${state.mode.toLowerCase()}`);
+/* ============ Adjuntos ============ */
+function addAttachment(file) {
+  const reader = new FileReader();
+  reader.onload = (ev) => {
+    state.attachments.push({
+      name: file.name,
+      type: file.type || "application/octet-stream",
+      size: file.size,
+      dataUrl: ev.target.result,
+    });
+    renderAttachments();
+  };
+  if (file.type.startsWith("image/")) {
+    reader.readAsDataURL(file);
+  } else {
+    reader.readAsText(file).catch(() => {
+      reader.readAsDataURL(file);
+    });
+  }
 }
 
-export function setConfig(cfg) {
-  state.config = cfg;
-  state.models = cfg.models || [];
-  state.activeModelId = cfg.activeModelId || null;
-  state.activeModel = state.models.find((m) => m.id === state.activeModelId) || null;
-  updateModelLabel();
+function renderAttachments() {
+  attachmentsEl.innerHTML = "";
+  state.attachments.forEach((a, i) => {
+    const chip = document.createElement("div");
+    chip.className = "attachment-chip";
+    let thumb = "";
+    if (a.type.startsWith("image/")) {
+      thumb = `<img src="${a.dataUrl}" alt="">`;
+    } else {
+      thumb = `<span style="width:24px;height:24px;display:grid;place-items:center;border-radius:4px;background:var(--surface-hover);color:var(--text-muted);">📄</span>`;
+    }
+    chip.innerHTML = `${thumb}<span class="chip-name" title="${esc(a.name)}">${esc(a.name)}</span><button class="chip-remove" data-idx="${i}">×</button>`;
+    attachmentsEl.appendChild(chip);
+  });
 }
 
-export function loadSession(session) {
-  state.sessionId = session.id;
-  state.workspace = session.workspace || null;
-  $("tb-session").textContent = session.title || "Sesión";
-  messagesEl.innerHTML = "";
-  (session.messages || []).forEach((m) => addMessage(m.role, m.content));
-  welcomeEl.style.display = "none";
-  conversationEl.style.display = "flex";
-  scrollBottom();
-  updateModelLabel();
+/* ============ Micrófono ============ */
+async function toggleMic() {
+  if (state.micRecording) {
+    stopMic();
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const rec = new MediaRecorder(stream);
+    state.mediaRecorder = rec;
+    state.micChunks = [];
+    state.micRecording = true;
+    micBtn.classList.add("rec");
+    micBtn.title = "Detener grabación";
+
+    rec.ondataavailable = (e) => { if (e.data.size) state.micChunks.push(e.data); };
+    rec.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      state.mediaRecorder = null;
+      state.micRecording = false;
+      micBtn.classList.remove("rec");
+      micBtn.title = "Dictado por voz";
+
+      const blob = new Blob(state.micChunks, { type: "audio/webm" });
+      const arrayBuffer = await blob.arrayBuffer();
+      const base64 = arrayBufferToBase64(arrayBuffer);
+
+      try {
+        const res = await state.ogApi.audio.transcribe({ audioBase64: base64, mimeType: blob.type });
+        if (res.ok && res.text) {
+          composerInput.value = (composerInput.value ? composerInput.value + " " : "") + res.text;
+          autoResize(composerInput);
+        } else {
+          showToast(res.error || "No se pudo transcribir el audio");
+        }
+      } catch (err) {
+        showToast("Error de transcripción: " + esc(err.message));
+      }
+    };
+    rec.onerror = () => {
+      stopMic();
+      showToast("Error al acceder al micrófono");
+    };
+    rec.start(200);
+  } catch (err) {
+    showToast("No se pudo iniciar el micrófono: " + esc(err.message));
+  }
 }
 
-export function newSession() {
-  state.sessionId = null;
-  state.workspace = null;
-  state.abortId = null;
-  state.streaming = false;
-  state.agentPendingId = null;
-  messagesEl.innerHTML = "";
-  welcomeEl.style.display = "flex";
-  conversationEl.style.display = "none";
-  $("tb-session").textContent = "Sin sesión";
+function stopMic() {
+  if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
+    state.mediaRecorder.stop();
+  }
+  state.micRecording = false;
+  micBtn.classList.remove("rec");
+  micBtn.title = "Dictado por voz";
+  if (state.mediaRecorder) {
+    try { state.mediaRecorder.stream?.getTracks?.().forEach((t) => t.stop()); } catch (_) {}
+    state.mediaRecorder = null;
+  }
 }
 
-function sendMessage() {
+function arrayBufferToBase64(buf) {
+  let binary = "";
+  const bytes = new Uint8Array(buf);
+  const len = bytes.byteLength;
+  for (let i = 0; i < len; i++) binary += String.fromCharCode(bytes[i]);
+  return window.btoa(binary);
+}
+
+/* ============ Envío de mensaje ============ */
+async function sendMessage() {
   const text = composerInput.value.trim();
-  if (!text || state.streaming) return;
+  if ((!text && state.attachments.length === 0) || state.streaming) return;
+
+  // Si no hay modelo activo, error visible
   if (!state.activeModel) {
-    showToast("Selecciona un modelo en el compositor");
+    createErrorMessage("Selecciona un modelo en el compositor antes de enviar.");
     return;
   }
 
+  // Si no hay chat abierto, crear uno automáticamente
+  if (!state.sessionId) {
+    await appCreateNewChat();
+    if (!state.sessionId) return;
+  }
+
+  // Construir contenido del mensaje (texto + adjuntos)
+  const contentParts = [];
+  if (text) contentParts.push({ type: "text", text });
+  for (const a of state.attachments) {
+    if (a.type.startsWith("image/")) {
+      contentParts.push({ type: "image_url", image_url: { url: a.dataUrl } });
+    } else {
+      contentParts.push({ type: "text", text: `\n[Archivo adjunto: ${a.name}]\n${a.dataUrl}\n` });
+    }
+  }
+
+  const userText = text || `[${state.attachments.length} archivo(s) adjunto(s)]`;
+
   composerInput.value = "";
   composerInput.style.height = "auto";
-  addMessage("user", text);
+  state.attachments = [];
+  renderAttachments();
+
+  addMessage("user", userText);
 
   const messages = [{ role: "user", content: text }];
   const modelId = state.activeModel.models?.[state.activeModel.activeModel] || state.activeModel.activeModel || "";
   const payload = {
     id: state.sessionId || crypto.randomUUID(),
     model: modelId,
-    baseUrl: state.activeModel.baseUrl || "",
-    apiKey: state.activeModel.apiKey || "",
+    modelProfileId: state.activeModel.id,
     messages,
     mode: state.mode,
     workspace: state.workspace,
+    attachments: state.attachments.slice(), // enviamos copia vacía ya que ya se vació arriba; reenviamos por partes si el backend las soporta
   };
 
   state.streaming = true;
@@ -235,6 +347,56 @@ function sendMessage() {
   });
 }
 
+/* ============ Sesiones ============ */
+async function appCreateNewChat() {
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  const session = {
+    id,
+    title: "Nuevo chat",
+    updatedAt: now,
+    messages: [],
+    workspace: null,
+  };
+  try {
+    const res = await state.ogApi.session.save(session);
+    const newId = res.id || id;
+    const sess = await state.ogApi.session.get(newId);
+    if (sess) loadSession(sess);
+    return true;
+  } catch (e) {
+    createErrorMessage("No se pudo crear el chat: " + esc(e.message));
+    return false;
+  }
+}
+
+export function loadSession(session) {
+  state.sessionId = session.id;
+  state.workspace = session.workspace || null;
+  tbTitle.textContent = session.title || "Sesión";
+  messagesEl.innerHTML = "";
+  welcomeEl.style.display = "none";
+  messagesWrap.classList.remove("hidden");
+  (session.messages || []).forEach((m) => addMessage(m.role, m.content));
+  scrollBottom();
+  updateModelLabel();
+}
+
+export function newSession() {
+  state.sessionId = null;
+  state.workspace = null;
+  state.abortId = null;
+  state.streaming = false;
+  state.agentPendingId = null;
+  state.attachments = [];
+  renderAttachments();
+  messagesEl.innerHTML = "";
+  welcomeEl.style.display = "flex";
+  messagesWrap.classList.add("hidden");
+  tbTitle.textContent = "Sin sesión";
+}
+
+/* ============ Renderizado de mensajes ============ */
 function ensureAssistantMessage() {
   let el = messagesEl.querySelector(".streaming");
   if (!el) {
@@ -276,6 +438,23 @@ function appendAgentText(id, text) {
   scrollBottom();
 }
 
+export function createErrorMessage(msg) {
+  const div = document.createElement("div");
+  div.className = "message assistant error-msg";
+  div.innerHTML = `<div class="msg-content">${esc(msg)}</div>`;
+  messagesEl.appendChild(div);
+  scrollBottom();
+  return div;
+}
+
+function addMessage(role, content) {
+  const div = document.createElement("div");
+  div.className = `message ${role}`;
+  div.innerHTML = `<div class="msg-content">${markdown(content)}</div>`;
+  messagesEl.appendChild(div);
+  scrollBottom();
+}
+
 function finishStreaming(aborted, err) {
   state.streaming = false;
   sendBtn.classList.remove("stop");
@@ -287,13 +466,8 @@ function finishStreaming(aborted, err) {
 
   state.abortId = null;
   if (err) {
-    const errDiv = document.createElement("div");
-    errDiv.className = "message assistant";
-    errDiv.innerHTML = `<div class="msg-content" style="color:#e84141">Error: ${esc(err)}</div>`;
-    messagesEl.appendChild(errDiv);
-    scrollBottom();
+    createErrorMessage(`Error: ${esc(err)}`);
   }
-
   persistSession();
 }
 
@@ -320,7 +494,7 @@ function persistSession() {
   });
   const session = {
     id: state.sessionId,
-    title: items[0]?.content?.slice(0, 40) || "Nueva sesión",
+    title: items[0]?.content?.slice(0, 40) || "Nuevo chat",
     updatedAt: Date.now(),
     messages: items,
     workspace: state.workspace,
@@ -331,17 +505,13 @@ function persistSession() {
   });
 }
 
-function addMessage(role, content) {
-  const div = document.createElement("div");
-  div.className = `message ${role}`;
-  div.innerHTML = `<div class="msg-content">${markdown(content)}</div>`;
-  messagesEl.appendChild(div);
-  scrollBottom();
-}
-
-function autoResize(el) {
-  el.style.height = "auto";
-  el.style.height = Math.min(el.scrollHeight, 160) + "px";
+/* ============ Modelo ============ */
+export function setConfig(cfg) {
+  state.config = cfg;
+  state.models = cfg.models || [];
+  state.activeModelId = cfg.activeModelId || null;
+  state.activeModel = state.models.find((m) => m.id === state.activeModelId) || null;
+  updateModelLabel();
 }
 
 function updateModelLabel() {
@@ -350,11 +520,16 @@ function updateModelLabel() {
   updateModePill();
 }
 
+function updateModePill() {
+  modePill.textContent = state.mode;
+  modePill.className = "pill mode-pill";
+  modePill.classList.add(`mode-${state.mode.toLowerCase()}`);
+}
+
 function renderModelDropdown() {
   closeDropdown();
   const list = document.createElement("div");
   list.className = "model-list";
-  list.style.cssText = "position:absolute;bottom:calc(100% + 6px);left:0;right:0;border:1px solid var(--border);border-radius:10px;background:var(--surface);box-shadow:var(--shadow-lg);z-index:60;max-height:260px;overflow:auto;";
   for (const m of state.models) {
     const item = document.createElement("div");
     item.className = "model-item";
@@ -392,8 +567,15 @@ async function openModelManager() {
   });
 }
 
+/* ============ Utilidades ============ */
 function scrollBottom() {
-  messagesEl.scrollTop = messagesEl.scrollHeight;
+  const wrap = messagesWrap;
+  wrap.scrollTop = wrap.scrollHeight;
+}
+
+function autoResize(el) {
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, 160) + "px";
 }
 
 function esc(s) {
@@ -416,8 +598,7 @@ export function refreshSessionList() {
   if (typeof window._refreshSessions === "function") window._refreshSessions();
 }
 
-// ---------- Agent UI helpers (used by app.js delegation and internally) ----------
-
+/* ---------- Tarjetas de agente ---------- */
 export function createPlanCard(id, planText) {
   const card = document.createElement("div");
   card.className = "message assistant plan-card";

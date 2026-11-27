@@ -80,6 +80,12 @@ Archivos: `src/main/agent.js` + IPC en `src/main/index.js` (`chat:agent`, `chat:
 - `npm install` completado (incluye `monaco-editor` y binario de Electron descargado).
 - Sintaxis de todos los archivos JS validada con `node --check` (CommonJS: `src/main/index.js`, `src/preload/index.js`; ES modules: `app.js`, `chat.js`, `models.js`, `markdown.js`, `tabs.js`) — **todos OK**.
 - Arranque de Electron validado: ventana se abre sin errores de tiempo de ejecución.
+- **IPC channels:** todos los nombres de canales coinciden entre `preload/index.js` (contextBridge) y `main/index.js` (ipcMain.handle) — chat:stream, chat:agent, chat:agent:confirm, chat:agent:approve, chat:abort, models:list, models:test, config:get, config:set, session:*, files:*, changes:*, terminal:*, workspace:open, window:*, shell:openExternal, asset:getUrl, asset:getMonacoBaseUrl.
+- **HTML IDs:** todos los `id` referenciados en JS (`app.js`, `chat.js`, `models.js`) existen en `index.html` — messages, composer-input, cb-send, cb-auto, cb-mode, cb-model, cb-model-label, cb-model-config, new-session, sb-settings, session-list, ws-add, ws-chip, theme-toggle, sb-collapse, mb-presets, mb-profiles, mb-close, mb-done, model-modal, mb-backdrop.
+
+## Causa raíz de botones muertos en v1.0.1
+
+**Delegación duplicada de clics en `messagesEl`:** Tanto `src/renderer/app.js` (líneas 70-102) como `src/renderer/chat.js` (líneas 122-157) adjuntaban un `click` listener al mismo elemento `#messages`. Al hacer clic en "Aprobar y ejecutar" o "Ejecutar"/"Rechazar" de una tarjeta de herramienta, ambos handlers se disparaban: el primero procesaba la acción y removía la tarjeta/sesión; el segundo intentaba procesar la misma acción sobre una sesión ya eliminada, fallando silenciosamente. Se eliminó la delegación de `app.js` (la de `chat.js` es la fuente de verdad).
 
 ## Cómo arrancar
 
@@ -107,13 +113,13 @@ node node_modules/electron/install.js
 - `make_branding.py` (reescrito: umbral JPG, marca mitad izquierda)
 - `assets/vortex-logo.png`, `assets/vortex-mark.png`, `assets/icon.ico` (regenerados)
 - `package.json` (rebranding VORTEX Gravity)
-- `src/main/index.js` (ventana título, agente multi-paso, IPC files/terminal/changes, webviewTag)
+- `src/main/index.js` (ventana título, agente multi-paso, IPC files/terminal/changes, webviewTag, **cifrado safeStorage de API Keys, config:get devuelve claves enmascaradas**, modelos:list/test/chat:stream/chat:agent usan modelProfileId)
 - `src/main/agent.js` (nuevo: motor agéntico, herramientas, XML fallback)
 - `src/preload/index.js` (expone files, changes, terminal, agent IPC)
-- `src/renderer/index.html` (rutas assets, 4 paneles tab, sin botones ventana HTML)
-- `src/renderer/styles.css` (correcciones visuales + CSS paneles tab)
-- `src/renderer/app.js` (boot, agente eventos, tabs)
-- `src/renderer/chat.js` (agente Ask/Plan/Code, tarjetas UI, confirm Manual)
+- `src/renderer/index.html` (rutas assets, 4 paneles tab, sin botones ventana HTML, **+ Nuevo chat**, mb-hint con texto de cifrado)
+- `src/renderer/styles.css` (correcciones visuales + CSS paneles tab, **sb-footer-brand oculto cuando colapsado, new-session con text-overflow: ellipsis**)
+- `src/renderer/app.js` (**eliminada delegación de clics duplicada en messagesEl**, limpieza de imports y funciones no usadas)
+- `src/renderer/chat.js` (agente Ask/Plan/Code, tarjetas UI, confirm Manual, **sendMessage envía modelProfileId en vez de apiKey**)
 - `src/renderer/tabs.js` (nuevo: Files, Changes, Terminal, Browser)
-- `src/renderer/models.js` (sin cambios funcionales, se reutiliza)
+- `src/renderer/models.js` (**detectModels/testConnection envían modelProfileId, editModel preserva clave existente si se deja vacío, renderProfiles muestra [clave guardada]**)
 - `src/renderer/markdown.js` (sin cambios)

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
@@ -122,14 +122,30 @@ function readConfig() {
     const raw = fs.readFileSync(CONFIG_PATH, "utf8");
     const cfg = JSON.parse(raw);
     const def = defaultConfig();
-    return { ...def, ...cfg, models: cfg.models || def.models, sessions: cfg.sessions || [] };
+    const result = { ...def, ...cfg, models: cfg.models || def.models, sessions: cfg.sessions || [] };
+    for (const m of result.models) {
+      if (m.apiKeyEncrypted) {
+        m.apiKey = decryptApiKey(m.apiKeyEncrypted);
+      }
+      if (!m.apiKey) m.apiKey = "";
+    }
+    return result;
   } catch (e) {
     return defaultConfig();
   }
 }
 
 function writeConfig(cfg) {
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), "utf8");
+  const cfgToSave = JSON.parse(JSON.stringify(cfg));
+  if (cfgToSave.models) {
+    for (const m of cfgToSave.models) {
+      if (m.apiKey) {
+        m.apiKeyEncrypted = encryptApiKey(m.apiKey);
+        delete m.apiKey;
+      }
+    }
+  }
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfgToSave, null, 2), "utf8");
   return { ok: true };
 }
 
@@ -139,6 +155,16 @@ function sessionPath(id) {
 
 function makeId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function encryptApiKey(apiKey) {
+  if (!apiKey) return "";
+  try { return safeStorage.encryptString(apiKey).toString("base64"); } catch (_) { return ""; }
+}
+
+function decryptApiKey(encrypted) {
+  if (!encrypted) return "";
+  try { return safeStorage.decryptString(Buffer.from(encrypted, "base64")); } catch (_) { return ""; }
 }
 
 // ---------- Ventana ----------
@@ -166,6 +192,116 @@ function createWindow() {
 
   mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
 
+  // Destapar errores del renderer (no quedan ocultos tras npm start)
+  const win = mainWindow;
+  win.webContents.on("console-message", (_e, level, msg, line, src) => {
+    if (level >= 2) console.error("[RENDERER]", String(msg), String(src) + ":" + String(line));
+  });
+  win.webContents.on("preload-error", (_e, path, err) => console.error("[PRELOAD ERROR]", path, err));
+
+  // Autotest de botones (VG_SELFTEST=1)
+  if (process.env.VG_SELFTEST === "1") {
+    win.webContents.on("did-finish-load", async () => {
+      await new Promise((r) => setTimeout(r, 1500));
+      const results = [];
+      const check = (name, ok) => {
+        results.push(`${name}: ${ok ? "PASS" : "FAIL"}`);
+        console.log(`[SELFTEST] ${name}: ${ok ? "PASS" : "FAIL"}`);
+      };
+
+      // 1. ogApi existe
+      const t1 = await win.webContents.executeJavaScript("typeof window.ogApi === 'object' && window.ogApi !== null");
+      check("ogApi", t1 === true);
+
+      // 2. Clic en + Nuevo chat → se agrega un chat al sidebar
+      await win.webContents.executeJavaScript(`
+        (() => {
+          const btn = document.getElementById('new-session');
+          if (!btn) throw new Error('new-session not found');
+          btn.click();
+        })();
+      `);
+      await new Promise((r) => setTimeout(r, 800));
+      const t2 = await win.webContents.executeJavaScript(`
+        (() => {
+          const list = document.getElementById('session-list');
+          return !!list && list.children.length > 0;
+        })();
+      `);
+      check("nuevo chat", t2 === true);
+
+      // 3. Clic en Configuración → modal visible
+      await win.webContents.executeJavaScript(`
+        (() => {
+          const btn = document.getElementById('sb-settings');
+          if (!btn) throw new Error('sb-settings not found');
+          btn.click();
+        })();
+      `);
+      await new Promise((r) => setTimeout(r, 500));
+      const t3 = await win.webContents.executeJavaScript(`
+        (() => {
+          const m = document.getElementById('model-modal');
+          return !!m && m.style.display !== 'none';
+        })();
+      `);
+      check("configuración", t3 === true);
+
+      // Cerrar modal para no interferir con los siguientes tests
+      await win.webContents.executeJavaScript(`
+        (() => {
+          const m = document.getElementById('model-modal');
+          if (m) m.style.display = 'none';
+        })();
+      `);
+
+      // 4. Los 4 temas cambian document.documentElement.dataset.theme
+      for (const theme of ["claro", "gris", "oscuro", "verde"]) {
+        const ok = await win.webContents.executeJavaScript(`
+          (() => {
+            const btn = document.getElementById('theme-${theme}');
+            if (!btn) return false;
+            btn.click();
+            return document.documentElement.dataset.theme === '${theme}';
+          })();
+        `);
+        check(`tema ${theme}`, ok === true);
+      }
+
+      // 5. Botones + (adjuntar), Micrófono y Enviar no lanzan excepción
+      try {
+        await win.webContents.executeJavaScript(`
+          (() => {
+            // +
+            const attach = document.getElementById('cb-attach');
+            if (!attach) throw new Error('cb-attach missing');
+            attach.click();
+            // Micrófono
+            const mic = document.getElementById('cb-mic');
+            if (!mic) throw new Error('cb-mic missing');
+            mic.click();
+            // Enviar (sin modelo → debe mostrar aviso visible, no excepción)
+            const send = document.getElementById('cb-send');
+            if (!send) throw new Error('cb-send missing');
+            send.click();
+          })();
+        `);
+        check("botones composer", true);
+      } catch (e) {
+        check("botones composer", false);
+        console.error("[SELFTEST] composer error:", String(e));
+      }
+
+      // Resumen
+      const fails = results.filter((r) => r.includes("FAIL")).length;
+      console.log(`[SELFTEST] Resumen: ${results.length - fails}/${results.length} PASS`);
+      if (fails > 0) {
+        console.error("[SELFTEST] HAY PRUEBAS FALLANDO:");
+        results.filter((r) => r.includes("FAIL")).forEach((r) => console.error("  " + r));
+      }
+    });
+  }
+
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
@@ -182,13 +318,29 @@ app.on("activate", () => {
 });
 
 // ---------- IPC: configuracion ----------
-ipcMain.handle("config:get", () => readConfig());
+ipcMain.handle("config:get", () => {
+  const cfg = readConfig();
+  const safeCfg = JSON.parse(JSON.stringify(cfg));
+  if (safeCfg.models) {
+    for (const m of safeCfg.models) {
+      m.hasApiKey = !!m.apiKey;
+      m.apiKeyMasked = m.apiKey ? "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" + m.apiKey.slice(-4) : "";
+      delete m.apiKey;
+    }
+  }
+  return safeCfg;
+});
 ipcMain.handle("config:set", (_, cfg) => writeConfig(cfg));
 
 // ---------- IPC: modelos ----------
-ipcMain.handle("models:list", async (_, { baseUrl, apiKey }) => {
+ipcMain.handle("models:list", async (_, { modelProfileId }) => {
   try {
-    const url = new URL("/models", baseUrl || "http://localhost:11434/v1").toString();
+    const cfg = readConfig();
+    const model = cfg.models.find((m) => m.id === modelProfileId);
+    if (!model) return { ok: false, error: "Modelo no encontrado" };
+    const baseUrl = model.baseUrl || "http://localhost:11434/v1";
+    const apiKey = model.apiKey || "";
+    const url = new URL("/models", baseUrl).toString();
     const headers = { Accept: "application/json" };
     if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
     const controller = new AbortController();
@@ -204,10 +356,15 @@ ipcMain.handle("models:list", async (_, { baseUrl, apiKey }) => {
   }
 });
 
-ipcMain.handle("models:test", async (_, { baseUrl, apiKey }) => {
+ipcMain.handle("models:test", async (_, { modelProfileId }) => {
   const start = Date.now();
   try {
-    const url = new URL("/models", baseUrl || "http://localhost:11434/v1").toString();
+    const cfg = readConfig();
+    const model = cfg.models.find((m) => m.id === modelProfileId);
+    if (!model) return { ok: false, error: "Modelo no encontrado", ms: Date.now() - start };
+    const baseUrl = model.baseUrl || "http://localhost:11434/v1";
+    const apiKey = model.apiKey || "";
+    const url = new URL("/models", baseUrl).toString();
     const headers = { Accept: "application/json" };
     if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
     const controller = new AbortController();
@@ -233,12 +390,17 @@ function buildBody(model, messages, apiKey) {
   return body;
 }
 
-ipcMain.handle("chat:stream", async (event, { id, model, baseUrl, apiKey, messages }) => {
+ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, messages }) => {
   if (streams.has(id)) streams.get(id).aborted = true;
   const controller = new AbortController();
   streams.set(id, { controller, aborted: false });
 
   const sender = event.sender;
+
+  const cfg = readConfig();
+  const modelProfile = modelProfileId ? cfg.models.find((m) => m.id === modelProfileId) : null;
+  const baseUrl = modelProfile ? modelProfile.baseUrl : "http://localhost:11434/v1";
+  const apiKey = modelProfile ? modelProfile.apiKey || "" : "";
 
   (async () => {
     try {
@@ -409,10 +571,15 @@ async function callModelStream({ sender, id, model, baseUrl, apiKey, messages, s
   }
 }
 
-ipcMain.handle("chat:agent", async (event, { id, model, baseUrl, apiKey, messages, mode, workspace }) => {
+ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages, mode, workspace }) => {
   const sender = event.sender;
   const controller = new AbortController();
   streams.set(id, { controller, aborted: false });
+
+  const cfg = readConfig();
+  const modelProfile = modelProfileId ? cfg.models.find((m) => m.id === modelProfileId) : null;
+  const baseUrl = modelProfile ? modelProfile.baseUrl : "";
+  const apiKey = modelProfile ? modelProfile.apiKey || "" : "";
 
   const session = {
     messages: [...messages],
@@ -681,6 +848,55 @@ ipcMain.handle("window:close", () => mainWindow && mainWindow.close());
 
 ipcMain.handle("shell:openExternal", async (_, url) => {
   await shell.openExternal(url);
+});
+
+// ---------- IPC: app version ----------
+ipcMain.handle("app:version", () => {
+  return app.getVersion();
+});
+
+// ---------- IPC: audio transcribe (Whisper via Groq/OpenAI) ----------
+ipcMain.handle("audio:transcribe", async (_, { audioBase64, mimeType }) => {
+  try {
+    const cfg = readConfig();
+    // Buscar perfil Groq o OpenAI con llave configurada
+    const groqProfile = cfg.models.find((m) => m.provider === "groq" && m.apiKey);
+    const openaiProfile = cfg.models.find((m) => m.provider === "openai" && m.apiKey);
+    const profile = groqProfile || openaiProfile;
+    if (!profile) {
+      return { ok: false, error: "No hay llave API de Groq ni OpenAI configurada. El dictado por voz requiere una llave de Groq (gratis/rápida) o OpenAI." };
+    }
+
+    const isGroq = profile.provider === "groq";
+    const url = isGroq
+      ? "https://api.groq.com/openai/v1/audio/transcriptions"
+      : "https://api.openai.com/v1/audio/transcriptions";
+    const model = isGroq ? "whisper-large-v3-turbo" : "whisper-1";
+
+    const formData = new FormData();
+    const audioBuffer = Buffer.from(audioBase64, "base64");
+    const blob = new Blob([audioBuffer], { type: mimeType || "audio/webm" });
+    formData.append("file", blob, "recording.webm");
+    formData.append("model", model);
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 60000);
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${profile.apiKey}` },
+      body: formData,
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    if (!res.ok) {
+      const txt = await res.text();
+      return { ok: false, error: `HTTP ${res.status}: ${txt}` };
+    }
+    const data = await res.json();
+    return { ok: true, text: data.text || "" };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
 });
 
 // ---------- IPC: Files (árbol, leer, escribir) ----------

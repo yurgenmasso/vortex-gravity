@@ -1,11 +1,4 @@
-import { markdown } from "./markdown.js";
-import {
-  initChat, setConfig, loadSession, newSession, refreshSessionList as _rl,
-  endAgentStreaming,
-  createPlanCard, createToolCallCard, updateToolResult,
-  createToolConfirmCard, removeToolConfirmCard,
-  agentConfirm, agentApprove,
-} from "./chat.js";
+import { initChat, setConfig, loadSession, newSession, createErrorMessage } from "./chat.js";
 import { openModelManager } from "./models.js";
 import { initTabs } from "./tabs.js";
 
@@ -13,13 +6,16 @@ const ogApi = window.ogApi;
 
 const $ = (id) => document.getElementById(id);
 const sidebar = $("sidebar");
-const themeToggle = $("theme-toggle");
 const settingsBtn = $("sb-settings");
 const newSessionBtn = $("new-session");
 const wsAdd = $("ws-add");
 const wsChip = $("ws-chip");
 const sessionList = $("session-list");
 const modelConfigBtn = $("cb-model-config");
+const updateBar = $("update-bar");
+const updateMsg = $("update-msg");
+const updateDescBtn = $("update-desc");
+const updateCloseBtn = $("update-close");
 
 let config = null;
 let sessions = [];
@@ -30,21 +26,17 @@ async function boot() {
   try {
     config = await ogApi.config.get();
   } catch (e) {
-    config = { theme: "light", activeModelId: null, models: [], sessions: [] };
+    config = { theme: "claro", activeModelId: null, models: [], sessions: [] };
   }
 
-  applyTheme(config.theme);
+  applyTheme(config.theme || "claro");
   setConfig(config);
   await loadSessions();
 
-  themeToggle.addEventListener("click", toggleTheme);
-  settingsBtn.addEventListener("click", () => openModelManager(ogApi, onConfigChange));
-  modelConfigBtn.addEventListener("click", () => openModelManager(ogApi, onConfigChange));
-  newSessionBtn.addEventListener("click", () => {
-    newSession();
-    renderSessionList();
-  });
-  wsAdd.addEventListener("click", async () => {
+  settingsBtn?.addEventListener("click", () => openModelManager(ogApi, onConfigChange));
+  modelConfigBtn?.addEventListener("click", () => openModelManager(ogApi, onConfigChange));
+  newSessionBtn?.addEventListener("click", () => createNewChat());
+  wsAdd?.addEventListener("click", async () => {
     const path = await ogApi.workspace.open();
     if (path) {
       wsChip.textContent = path.split(/[\\/]/).pop();
@@ -52,62 +44,24 @@ async function boot() {
     }
   });
 
-  $("sb-collapse").addEventListener("click", () => {
-    sidebar.classList.toggle("collapsed");
-  });
-
   initChat(ogApi);
   initTabs();
 
-  // Resolver de rutas de assets (funciona en desarrollo y empaquetado)
   ;(async () => {
     try {
       const [markUrl, logoUrl] = await Promise.all([
         ogApi.asset.getUrl("vortex-mark.png"),
         ogApi.asset.getUrl("vortex-logo.png"),
       ]);
-      const m = document.getElementById("sb-mark");
-      const l = document.getElementById("wl-logo");
+      const m = $("sb-mark");
+      const l = $("wl-logo");
       if (m) m.src = markUrl;
       if (l) l.src = logoUrl;
-    } catch (_) { /* se mantienen las rutas relativas por defecto */ }
+    } catch (_) { /* rutas relativas por defecto */ }
   })();
 
-  // ---------- Delegación de clics en tarjetas de plan y confirmación ----------
-  messagesEl().addEventListener("click", (e) => {
-    const approve = e.target.closest(".plan-approve");
-    if (approve) {
-      const id = approve.dataset.id;
-      const card = messagesEl().querySelector(`.plan-card[data-id="${id}"]`);
-      const planText = card ? card.querySelector(".plan-body").textContent : "";
-      agentApprove(id, planText).then(() => card.remove());
-      return;
-    }
-    const reject = e.target.closest(".plan-reject");
-    if (reject) {
-      const id = reject.dataset.id;
-      messagesEl().querySelector(`.plan-card[data-id="${id}"]`)?.remove();
-      finishAgentStream(id, true);
-      return;
-    }
-    const yes = e.target.closest(".tool-confirm-yes");
-    if (yes) {
-      const id = yes.dataset.id;
-      agentConfirm(id, true).then(() => removeToolConfirmCard(id));
-      return;
-    }
-    const no = e.target.closest(".tool-confirm-no");
-    if (no) {
-      const id = no.dataset.id;
-      agentConfirm(id, false).then(() => {
-        removeToolConfirmCard(id);
-        finishAgentStream(id, true);
-      });
-      return;
-    }
-  });
+  checkForUpdates();
 
-  // Cargar última sesión si existe
   if (config.sessions && config.sessions[0]) {
     const sess = await ogApi.session.get(config.sessions[0].id);
     if (sess) loadSession(sess);
@@ -116,21 +70,31 @@ async function boot() {
   renderSessionList();
 }
 
+async function createNewChat() {
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  const session = {
+    id,
+    title: "Nuevo chat",
+    updatedAt: now,
+    messages: [],
+    workspace: null,
+  };
+  const res = await ogApi.session.save(session);
+  const newId = res.id || id;
+  await loadSessions();
+  const sess = await ogApi.session.get(newId);
+  if (sess) loadSession(sess);
+}
+
 function onConfigChange(cfg) {
   config = cfg;
   setConfig(cfg);
-  applyTheme(cfg.theme);
+  applyTheme(cfg.theme || "claro");
 }
 
 function applyTheme(theme) {
-  if (theme === "dark") document.documentElement.classList.add("dark");
-  else document.documentElement.classList.remove("dark");
-}
-
-function toggleTheme() {
-  const isDark = document.documentElement.classList.toggle("dark");
-  config.theme = isDark ? "dark" : "light";
-  ogApi.config.set(config);
+  document.documentElement.dataset.theme = theme || "claro";
 }
 
 async function loadSessions() {
@@ -143,13 +107,13 @@ async function renderSessionList() {
   const list = await ogApi.session.list();
   sessions = list;
   if (!list.length) {
-    sessionList.innerHTML = '<div style="padding:8px 10px;font-size:12px;color:var(--text-muted)">Sin sesiones guardadas</div>';
+    sessionList.innerHTML = '<div style="padding:8px 10px;font-size:12px;color:var(--text-muted)">Sin chats guardados</div>';
     return;
   }
   for (const s of list) {
     const item = document.createElement("div");
     item.className = "session-item";
-    item.innerHTML = `<div class="s-dot"></div><div class="s-title">${esc(s.title)}</div><div class="s-time">${new Date(s.updatedAt).toLocaleString([], { dateStyle: "short", timeStyle: "narrow" })}</div>`;
+    item.innerHTML = `<div class="s-dot"></div><div class="s-title">${esc(s.title)}</div><div class="s-time">${new Date(s.updatedAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}</div>`;
     item.addEventListener("click", async () => {
       const sess = await ogApi.session.get(s.id);
       if (sess) loadSession(sess);
@@ -162,35 +126,49 @@ function esc(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-function messagesEl() { return document.getElementById("messages"); }
-function scrollBottom() { const m = messagesEl(); if (m) m.scrollTop = m.scrollHeight; }
-
-let stateAgentPendingId = null;
-function stateAutoConfirm() { return document.getElementById("cb-auto").textContent === "Auto"; }
-
-function ensureAgentAssistant(id) {
-  let el = messagesEl().querySelector(`.agent-stream[data-id="${id}"]`);
-  if (!el) {
-    el = document.createElement("div");
-    el.className = "message assistant agent-stream";
-    el.dataset.id = id;
-    el.innerHTML = '<div class="msg-content"></div>';
-    messagesEl().appendChild(el);
-    scrollBottom();
+async function checkForUpdates() {
+  try {
+    const current = await ogApi.app.version();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch("https://api.github.com/repos/yurgenmasso/vortex-gravity/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    if (!res.ok) return;
+    const data = await res.json();
+    const latest = data.tag_name || data.name || "";
+    const version = cleanSemver(latest);
+    if (version && semverGt(version, current)) {
+      updateMsg.textContent = `Nueva versión v${version} disponible`;
+      updateBar.style.display = "flex";
+      updateDescBtn?.addEventListener("click", () => {
+        ogApi.shell.openExternal("https://github.com/yurgenmasso/vortex-gravity/releases/latest");
+      });
+      updateCloseBtn?.addEventListener("click", () => {
+        updateBar.style.display = "none";
+      });
+    }
+  } catch (_) {
+    // silencioso
   }
-  return el;
 }
-function appendAgentText(id, text) {
-  const el = ensureAgentAssistant(id);
-  const content = el.querySelector(".msg-content");
-  content.innerHTML = (content.innerHTML || "") + markdown(text);
-  scrollBottom();
+
+function cleanSemver(v) {
+  return String(v).replace(/^v/, "").replace(/[^0-9.].*$/, "").trim();
 }
-function finishAgentStream(id, aborted) {
-  stateAgentPendingId = null;
-  endAgentStreaming();
-  const streams = messagesEl().querySelectorAll(".agent-stream");
-  streams.forEach((s) => s.classList.remove("agent-stream"));
+
+function semverGt(a, b) {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++) {
+    const x = pa[i] || 0;
+    const y = pb[i] || 0;
+    if (x > y) return true;
+    if (x < y) return false;
+  }
+  return false;
 }
 
 boot();

@@ -3,202 +3,189 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>VORTEX Gravity — VORTEX CORE</title>
+<title>VORTEX Gravity</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div class="app" id="app">
-    <header class="topbar" id="topbar">
-      <div class="tb-spacer-left"></div>
-      <div class="tb-path" id="tb-path">
-        <span class="tb-seg">Workspace</span>
-        <span class="tb-sep">&gt;</span>
-        <span class="tb-seg" id="tb-session">Sin sesi&oacute;n</span>
-      </div>
-      <div class="tb-spacer"></div>
-      <div class="tb-tabs" id="tb-tabs">
-        <button class="tab" data-tab="agent" aria-selected="true">Agent</button>
-        <button class="tab" data-tab="files">Files</button>
-        <button class="tab" data-tab="changes">Changes</button>
-        <button class="tab" data-tab="terminal">Terminal</button>
-        <button class="tab" data-tab="browser">Browser</button>
-        <button class="tab add" id="tb-add">+</button>
-      </div>
-    </header>
+    <!-- Barra de actualización (oculta por defecto) -->
+    <div class="update-bar" id="update-bar" style="display:none;">
+      <span id="update-msg">Nueva versión disponible</span>
+      <button class="btn btn-ghost btn-sm" id="update-desc">Descargar actualización</button>
+      <button class="iconbtn" id="update-close" title="Cerrar">×</button>
+    </div>
 
-    <div class="shell">
-      <aside class="sidebar" id="sidebar">
-        <div class="sidebar-header">
-          <div class="sidebar-mark"><img id="sb-mark" src="../../assets/vortex-mark.png" alt="VORTEX mark"></div>
-          <div class="sidebar-brand">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-head">
+        <div class="sidebar-brand">
+          <img id="sb-mark" class="sb-mark-img" src="../../assets/vortex-mark.png" alt="VORTEX mark">
+          <div>
             <div class="sb-main">VORTEX Gravity</div>
-            <div class="sb-sub">by Grupo V&oacute;rtice / VORTEX CORE</div>
-          </div>
-          <button class="iconbtn" id="sb-collapse" title="Colapsar barra lateral">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="12" y2="12"></line><line x1="18" y1="18" x2="12" y2="12"></line><line x1="6" y1="6" x2="12" y2="12"></line><line x1="6" y1="18" x2="12" y2="12"></line></svg>
-          </button>
-        </div>
-
-        <button class="btn btn-primary new-session" id="new-session">+ Nueva sesi&oacute;n</button>
-
-        <div class="sidebar-scroll">
-          <div class="section">
-            <div class="section-head">Workspaces</div>
-            <button class="btn btn-ghost" id="ws-add">Abrir carpeta de proyecto</button>
-            <div class="ws-chip" id="ws-chip">Sin workspace</div>
-          </div>
-
-          <div class="section">
-            <div class="section-head">Sesiones</div>
-            <div class="session-list" id="session-list"></div>
-          </div>
-        </div>
-
-        <div class="sidebar-footer">
-          <div class="sb-footer-brand">VORTEX CORE &middot; Open Source</div>
-          <div class="sb-footer-actions">
-            <button class="iconbtn theme-toggle" id="theme-toggle" title="Cambiar tema">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
-            </button>
-            <button class="iconbtn" id="sb-settings" title="Ajustes / Modelos">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82-.33l-.06-.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0-.33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0 .33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
-            </button>
-          </div>
-        </div>
-      </aside>
-
-      <main class="panel main-area" id="panel">
-        <section class="agent-view" id="agent-view">
-          <div class="welcome" id="welcome">
-            <div class="wl-brand"><img id="wl-logo" src="../../assets/vortex-logo.png" alt="VORTEX Gravity"></div>
-            <h1 class="wl-title">&iquest;Qu&eacute; vamos a construir hoy?</h1>
-            <p class="wl-sub">Inicia una sesi&oacute;n con tu modelo favorito.</p>
-            <div class="wl-quick" id="wl-quick"></div>
-          </div>
-
-          <div class="conversation" id="conversation" style="display:none">
-            <div class="messages" id="messages"></div>
-          </div>
-        </section>
-
-        <section class="tab-panel tab-hidden" id="tab-files">
-          <div class="files-layout">
-            <aside class="files-tree-panel">
-              <div class="files-toolbar">
-                <button class="btn btn-ghost btn-sm" id="files-refresh" title="Actualizar árbol">
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 4v6h6M23 4v-6h-6M1 20v6h6M23 20v-6h-6"></path><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"></path></svg>
-                </button>
-                <input type="text" id="files-filter" placeholder="Buscar archivos..." class="files-filter">
-              </div>
-              <div class="files-tree" id="files-tree"></div>
-              <div class="files-empty" id="files-empty" style="display:none">Sin archivos en el workspace.</div>
-            </aside>
-
-            <div class="files-editor-panel">
-              <div class="files-tabs-bar" id="files-tabs-bar"></div>
-              <div class="monaco-container" id="monaco-container">
-                <div class="monaco-empty">Selecciona un archivo para editar.</div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section class="tab-panel tab-hidden" id="tab-changes">
-          <div class="changes-panel">
-            <div class="changes-toolbar">
-              <div class="changes-title">Changes</div>
-              <button class="btn btn-ghost btn-sm" id="changes-refresh" title="Actualizar">⟳</button>
-            </div>
-            <div class="changes-list" id="changes-list"></div>
-            <div class="changes-diff" id="changes-diff">
-              <div class="diff-header">
-                <span class="diff-file" id="diff-file"></span>
-                <button class="btn btn-ghost btn-sm" id="diff-revert" title="Revertir archivo">Revertir</button>
-              </div>
-              <div class="diff-content" id="diff-content"></div>
-            </div>
-          </div>
-        </section>
-
-        <section class="tab-panel tab-hidden" id="tab-terminal">
-          <div class="terminal-panel">
-            <div class="terminal-toolbar">
-              <div class="terminal-path" id="terminal-path"></div>
-              <div class="terminal-controls">
-                <button class="btn btn-ghost btn-sm" id="terminal-clear" title="Limpiar">Limpiar</button>
-                <button class="btn btn-ghost btn-sm" id="terminal-ctrlc" title="Ctrl+C">^C</button>
-              </div>
-            </div>
-            <div class="terminal-output" id="terminal-output"></div>
-            <div class="terminal-input-wrap">
-              <span class="terminal-prompt">$</span>
-              <input type="text" id="terminal-input" placeholder="Escribe un comando..." autocomplete="off" spellcheck="false">
-            </div>
-          </div>
-        </section>
-
-        <section class="tab-panel tab-hidden" id="tab-browser">
-          <div class="browser-panel">
-            <div class="browser-toolbar">
-              <button class="btn btn-ghost btn-sm" id="browser-back" title="Atrás">‹</button>
-              <button class="btn btn-ghost btn-sm" id="browser-forward" title="Adelante">›</button>
-              <button class="btn btn-ghost btn-sm" id="browser-reload" title="Recargar">⟳</button>
-              <input type="text" id="browser-url" placeholder="http://localhost:3000" class="browser-url">
-              <div class="browser-quick">
-                <button class="btn btn-ghost btn-sm" data-url="http://localhost:3000">localhost:3000</button>
-                <button class="btn btn-ghost btn-sm" data-url="http://localhost:5173">localhost:5173</button>
-              </div>
-            </div>
-            <webview id="browser-webview" src="about:blank" style="flex:1; min-height:0;"></webview>
-          </div>
-        </section>
-      </main>
-    </div>
-
-    <div class="composer" id="composer">
-      <div class="composer-inner">
-        <textarea id="composer-input" placeholder="Escribe una instrucci&oacute;n o pega c&oacute;digo..."></textarea>
-        <div class="composer-bar">
-          <div class="cb-left">
-            <button class="iconbtn" id="cb-attach" title="Adjuntar archivo">+</button>
-            <div class="pill mode-pill" id="cb-mode">Ask</div>
-            <div class="model-select" id="cb-model">
-              <span class="model-label" id="cb-model-label">Modelo</span>
-              <button class="dropdown-btn" id="cb-model-btn" title="Seleccionar modelo">&blacktriangledown;</button>
-              <button class="config-model" id="cb-model-config">+ Configurar modelos...</button>
-            </div>
-          </div>
-          <div class="cb-right">
-            <button class="toggle" id="cb-auto" title="Auto / Manual confirmaci&oacute;n">Auto</button>
-            <button class="send" id="cb-send" title="Enviar">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"></line><polygon points="22 2 15 22 11 13 2 9 22 2"></polygon></svg>
-            </button>
+            <div class="sb-sub">Grupo Vórtice</div>
           </div>
         </div>
       </div>
-    </div>
 
-    <div class="modal" id="model-modal">
-      <div class="modal-backdrop" id="mb-backdrop"></div>
-      <div class="modal-panel">
-        <div class="modal-head">
-          <h3>Configurar modelos</h3>
-          <button class="mb-close" id="mb-close">&times;</button>
+      <div class="new-chat-wrap">
+        <button class="btn btn-primary new-session" id="new-session">+ Nuevo chat</button>
+      </div>
+
+      <div class="sidebar-scroll">
+        <div class="section">
+          <div class="section-head">Proyecto</div>
+          <button class="btn btn-ghost" id="ws-add">Abrir carpeta</button>
+          <div class="ws-chip" id="ws-chip">Sin carpeta</div>
         </div>
-        <div class="modal-body">
-          <div class="mb-section">
-            <div class="mb-section-title">A&ntilde;adir proveedor</div>
-            <div class="preset-grid" id="mb-presets"></div>
+
+        <div class="section">
+          <div class="section-head">Chats</div>
+          <div class="session-list" id="session-list"></div>
+        </div>
+      </div>
+
+      <div class="sidebar-foot">
+        <button class="iconbtn" id="sb-settings" title="Configuración / Modelos">⚙</button>
+      </div>
+    </aside>
+
+    <div class="main" id="main">
+      <header class="topbar" id="topbar">
+        <div class="topbar-left">
+          <span class="topbar-title" id="tb-title">VORTEX Gravity</span>
+        </div>
+        <div class="topbar-tabs" id="topbar-tabs">
+          <button class="tab" data-tab="agent" aria-selected="true">Agent</button>
+          <button class="tab" data-tab="files">Files</button>
+          <button class="tab" data-tab="changes">Changes</button>
+          <button class="tab" data-tab="terminal">Terminal</button>
+          <button class="tab" data-tab="browser">Browser</button>
+        </div>
+      </header>
+
+      <div class="conversation-wrap" id="conversation-wrap">
+        <div class="welcome" id="welcome">
+          <div class="wl-brand"><img id="wl-logo" src="../../assets/vortex-logo.png" alt="VORTEX Gravity"></div>
+          <h1 class="wl-title">¿Qué vamos a construir hoy?</h1>
+          <p class="wl-sub">Inicia un chat con tu modelo favorito.</p>
+        </div>
+        <div class="messages-wrap" id="messages-wrap">
+          <div class="messages" id="messages"></div>
+        </div>
+      </div>
+
+      <div class="composer-wrap" id="composer-wrap">
+        <div class="composer-inner">
+          <div class="attachments" id="attachments"></div>
+          <input type="file" id="file-picker" multiple hidden accept=".png,.jpg,.jpeg,.webp,.txt,.md,.js,.ts,.py,.json,.html,.css,.csv">
+          <div class="composer-bar">
+            <div class="cb-left">
+              <button class="iconbtn" id="cb-attach" title="Adjuntar archivos e imágenes">+</button>
+              <div class="pill mode-pill" id="cb-mode">Ask</div>
+              <div class="model-select" id="cb-model">
+                <span class="model-label" id="cb-model-label">Modelo</span>
+                <button class="dropdown-btn" id="cb-model-btn" title="Seleccionar modelo">&blacktriangledown;</button>
+                <button class="config-model" id="cb-model-config">Configurar modelos...</button>
+              </div>
+            </div>
+            <div class="cb-right">
+              <button class="iconbtn" id="cb-mic" title="Dictado por voz">🎤</button>
+              <button class="send" id="cb-send" title="Enviar">▶</button>
+            </div>
           </div>
-          <div class="mb-section" style="margin-top:20px">
-            <div class="mb-section-title">Perfiles configurados</div>
+          <textarea id="composer-input" placeholder="Escribe un mensaje..."></textarea>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="model-modal">
+    <div class="modal-backdrop" id="mb-backdrop"></div>
+    <div class="modal-panel">
+      <div class="modal-head">
+        <h3>Configuración</h3>
+        <button class="mb-close" id="mb-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-tabs">
+          <button class="modal-tab active" data-tab="modelos">Modelos y API</button>
+          <button class="modal-tab" data-tab="apariencia">Apariencia</button>
+        </div>
+
+        <!-- Pestaña 1: Modelos y API -->
+        <div class="modal-tab-panel active" id="panel-modelos">
+          <div class="mb-section">
+            <div class="mb-section-title">Agregar / editar perfil</div>
+            <div class="form-row">
+              <label>Proveedor</label>
+              <select id="form-provider">
+                <option value="groq">Groq</option>
+                <option value="openai">OpenAI</option>
+                <option value="gemini">Gemini</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="ollama">Ollama (Local)</option>
+                <option value="custom">Personalizado</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <label>Modelo</label>
+              <div class="model-field">
+                <input type="text" id="form-model" placeholder="ej. whisper-large-v3-turbo">
+                <button class="btn btn-ghost btn-sm" id="btn-detect">Detectar modelos</button>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>URL base</label>
+              <input type="text" id="form-baseurl" placeholder="https://api.groq.com/openai/v1">
+            </div>
+            <div class="form-row">
+              <label>Llave API</label>
+              <input type="password" id="form-apikey" placeholder="sk-... (se cifra localmente)">
+              <span class="form-hint">Cifrada con safeStorage (DPAPI) en config.json</span>
+            </div>
+            <div class="form-actions">
+              <button class="btn btn-ghost" id="btn-test">Probar conexión</button>
+              <button class="btn btn-primary" id="btn-save">Guardar perfil</button>
+            </div>
+            <div id="form-status" class="form-status"></div>
+          </div>
+
+          <div class="mb-section" style="margin-top:18px">
+            <div class="mb-section-title">Perfiles guardados</div>
             <div class="profile-list" id="mb-profiles"></div>
           </div>
-          <div class="mb-hint">Guarda tu configuraci&oacute;n. El selector de modelo en el compositor se actualiza al instante.</div>
         </div>
-        <div class="modal-foot">
-          <button class="btn btn-ghost" id="mb-done">Listo</button>
+
+        <!-- Pestaña 2: Apariencia (4 temas) -->
+        <div class="modal-tab-panel" id="panel-apariencia">
+          <div class="mb-section">
+            <div class="mb-section-title">Tema de la aplicación</div>
+            <div class="theme-grid">
+              <button class="theme-card theme-claro active" data-theme="claro" id="theme-claro">
+                <div class="theme-dot"></div>
+                <div class="theme-name">Claro</div>
+                <div class="theme-desc">Blanco suave y limpio</div>
+              </button>
+              <button class="theme-card theme-gris" data-theme="gris" id="theme-gris">
+                <div class="theme-dot"></div>
+                <div class="theme-name">Gris</div>
+                <div class="theme-desc">Pizarra/grafito neutro</div>
+              </button>
+              <button class="theme-card theme-oscuro" data-theme="oscuro" id="theme-oscuro">
+                <div class="theme-dot"></div>
+                <div class="theme-name">Oscuro</div>
+                <div class="theme-desc">Oscuro profundo</div>
+              </button>
+              <button class="theme-card theme-verde" data-theme="verde" id="theme-verde">
+                <div class="theme-dot"></div>
+                <div class="theme-name">Verde</div>
+                <div class="theme-desc">Bosque/esmeralda elegante</div>
+              </button>
+            </div>
+          </div>
         </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="mb-done">Listo</button>
       </div>
     </div>
   </div>

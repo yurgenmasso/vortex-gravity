@@ -1,33 +1,39 @@
-const PRESETS = [
-  { id: "ollama", name: "Ollama (local)", url: "http://localhost:11434/v1" },
-  { id: "lmstudio", name: "LM Studio (local)", url: "http://localhost:1234/v1" },
-  { id: "vllm", name: "vLLM / Servidor propio", url: "" },
-  { id: "openai", name: "OpenAI", url: "https://api.openai.com/v1" },
-  { id: "openrouter", name: "OpenRouter", url: "https://openrouter.ai/api/v1" },
-  { id: "gemini", name: "Google Gemini (OpenAI compat)", url: "https://generativelanguage.googleapis.com/v1beta/openai/" },
-  { id: "groq", name: "Groq", url: "https://api.groq.com/openai/v1" },
-  { id: "deepseek", name: "DeepSeek", url: "https://api.deepseek.com/v1" },
-  { id: "anthropic", name: "Anthropic (nativa/compat)", url: "https://api.anthropic.com/v1" },
-  { id: "custom", name: "Personalizado (Base URL)", url: "" },
-];
+const PRESETS = {
+  groq: { name: "Groq", baseUrl: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo" },
+  openai: { name: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "whisper-1" },
+  gemini: { name: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", model: "gemini-pro" },
+  openrouter: { name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/auto" },
+  ollama: { name: "Ollama (Local)", baseUrl: "http://localhost:11434/v1", model: "llama3" },
+  custom: { name: "Personalizado", baseUrl: "", model: "" },
+};
 
 let ogApi = null;
 let cb = null;
+let currentTab = "modelos";
 
 export async function openModelManager(api, { onChange }) {
   ogApi = api;
   cb = onChange;
+
   const modal = document.getElementById("model-modal");
   const backdrop = document.getElementById("mb-backdrop");
   const closeBtn = document.getElementById("mb-close");
   const doneBtn = document.getElementById("mb-done");
 
   const cfg = await ogApi.config.get();
-  renderPresets(cfg);
   renderProfiles(cfg);
 
-  document.getElementById("mb-presets").addEventListener("click", onPresetClick);
-  document.getElementById("mb-profiles").addEventListener("click", onProfileAction);
+  // Pestañas del modal
+  document.querySelectorAll(".modal-tab").forEach((t) => {
+    t.addEventListener("click", () => {
+      document.querySelectorAll(".modal-tab").forEach((x) => x.classList.remove("active"));
+      document.querySelectorAll(".modal-tab-panel").forEach((x) => x.classList.remove("active"));
+      t.classList.add("active");
+      const panel = document.getElementById("panel-" + t.dataset.tab);
+      if (panel) panel.classList.add("active");
+      currentTab = t.dataset.tab;
+    });
+  });
 
   const open = () => { modal.style.display = "flex"; };
   const close = () => { modal.style.display = "none"; teardown(); };
@@ -39,36 +45,116 @@ export async function openModelManager(api, { onChange }) {
   open();
 
   function teardown() {
-    document.getElementById("mb-presets").removeEventListener("click", onPresetClick);
-    document.getElementById("mb-profiles").removeEventListener("click", onProfileAction);
+    document.getElementById("btn-detect")?.removeEventListener("click", onDetectClick);
+    document.getElementById("btn-test")?.removeEventListener("click", onTestClick);
+    document.getElementById("btn-save")?.removeEventListener("click", onSaveClick);
+    document.getElementById("form-provider")?.removeEventListener("change", onProviderChange);
+    document.getElementById("mb-profiles")?.removeEventListener("click", onProfileAction);
+    // Temas
+    ["claro", "gris", "oscuro", "verde"].forEach((th) => {
+      document.getElementById("theme-" + th)?.removeEventListener("click", () => setTheme(th));
+    });
   }
 
-  async function onPresetClick(e) {
-    const preset = e.target.closest(".preset");
-    if (!preset) return;
-    const id = preset.dataset.id;
-    const p = PRESETS.find((x) => x.id === id);
+  // ---- Proveedor: auto-llenar URL y modelo ----
+  function onProviderChange() {
+    const prov = document.getElementById("form-provider").value;
+    const p = PRESETS[prov];
     if (!p) return;
+    document.getElementById("form-baseurl").value = p.baseUrl;
+    document.getElementById("form-model").value = p.model;
+  }
+  document.getElementById("form-provider").addEventListener("change", onProviderChange);
+  onProviderChange();
+
+  // ---- Detectar modelos ----
+  async function onDetectClick() {
+    const prov = document.getElementById("form-provider").value;
+    const baseUrl = document.getElementById("form-baseurl").value;
+    const apiKey = document.getElementById("form-apikey").value;
+    const btn = document.getElementById("btn-detect");
+    const orig = btn.textContent;
+    btn.textContent = "Detectando...";
+    btn.disabled = true;
+    try {
+      const res = await ogApi.models.list({ baseUrl, apiKey });
+      const status = document.getElementById("form-status");
+      if (res.ok) {
+        status.textContent = `Se detectaron ${res.models.length} modelo(s): ${res.models.slice(0, 5).join(", ")}`;
+        status.className = "form-status ok";
+      } else {
+        status.textContent = "Error: " + res.error;
+        status.className = "form-status err";
+      }
+    } catch (err) {
+      const status = document.getElementById("form-status");
+      status.textContent = "Error detectando modelos";
+      status.className = "form-status err";
+    } finally {
+      btn.textContent = orig;
+      btn.disabled = false;
+    }
+  }
+  document.getElementById("btn-detect").addEventListener("click", onDetectClick);
+
+  // ---- Probar conexión ----
+  async function onTestClick() {
+    const prov = document.getElementById("form-provider").value;
+    const baseUrl = document.getElementById("form-baseurl").value;
+    const apiKey = document.getElementById("form-apikey").value;
+    const btn = document.getElementById("btn-test");
+    const orig = btn.textContent;
+    btn.textContent = "Probando...";
+    btn.disabled = true;
+    try {
+      const res = await ogApi.models.test({ baseUrl, apiKey });
+      const status = document.getElementById("form-status");
+      if (res.ok) {
+        status.textContent = `Conexión OK con ${prov} (${res.ms || 0} ms)`;
+        status.className = "form-status ok";
+      } else {
+        status.textContent = `Error: ${res.error}`;
+        status.className = "form-status err";
+      }
+    } catch (err) {
+      const status = document.getElementById("form-status");
+      status.textContent = "Error probando conexión";
+      status.className = "form-status err";
+    } finally {
+      btn.textContent = orig;
+      btn.disabled = false;
+    }
+  }
+  document.getElementById("btn-test").addEventListener("click", onTestClick);
+
+  // ---- Guardar perfil ----
+  async function onSaveClick() {
+    const prov = document.getElementById("form-provider").value;
+    const name = document.getElementById("form-model").value || prov;
+    const baseUrl = document.getElementById("form-baseurl").value;
+    const apiKey = document.getElementById("form-apikey").value;
 
     const cfg = await ogApi.config.get();
-    const exists = cfg.models.find((m) => m.id === id);
     const model = {
-      id: exists ? `${id}-${Date.now()}` : id,
-      name: p.name,
-      provider: id,
-      baseUrl: p.url,
-      apiKey: exists ? exists.apiKey : "",
+      id: `${prov}-${Date.now()}`,
+      name,
+      provider: prov,
+      baseUrl,
+      apiKey: apiKey || "",
       models: [],
       activeModel: null,
     };
-    const idx = cfg.models.findIndex((m) => m.id === id);
-    if (idx >= 0 && !exists) cfg.models.splice(idx, 1, model);
-    else if (!exists) cfg.models.push(model);
+    cfg.models.push(model);
     await ogApi.config.set(cfg);
     renderProfiles(cfg);
     if (cb) cb(cfg);
+    const status = document.getElementById("form-status");
+    status.textContent = "Perfil guardado (llave cifrada localmente)";
+    status.className = "form-status ok";
   }
+  document.getElementById("btn-save").addEventListener("click", onSaveClick);
 
+  // ---- Perfiles: Activar / Editar / Eliminar ----
   async function onProfileAction(e) {
     const row = e.target.closest(".profile-item");
     if (!row) return;
@@ -77,125 +163,50 @@ export async function openModelManager(api, { onChange }) {
     const model = cfg.models.find((m) => m.id === id);
     if (!model) return;
 
-    if (e.target.classList.contains("act-detect")) {
-      await detectModels(model, cfg);
-    } else if (e.target.classList.contains("act-test")) {
-      await testConnection(model);
-    } else if (e.target.classList.contains("act-edit")) {
-      await editModel(model, cfg);
-    } else if (e.target.classList.contains("act-dup")) {
-      await duplicateModel(model, cfg);
-    } else if (e.target.classList.contains("act-del")) {
-      await deleteModel(id, cfg);
-    } else if (e.target.classList.contains("act-active")) {
+    if (e.target.classList.contains("act-active")) {
       cfg.activeModelId = id;
       await ogApi.config.set(cfg);
       renderProfiles(cfg);
       if (cb) cb(cfg);
-    }
-  }
-
-  async function detectModels(model, cfg) {
-    const btn = document.querySelector(`[data-id="${model.id}"].act-detect`);
-    const orig = btn.textContent;
-    btn.textContent = "Detectando...";
-    btn.disabled = true;
-    try {
-      const res = await ogApi.models.list({ baseUrl: model.baseUrl, apiKey: model.apiKey });
-      const list = res.ok ? res.models : [];
-      const m = cfg.models.find((x) => x.id === model.id);
-      if (m) {
-        m.models = list;
-        m.activeModel = list[0] || null;
-      }
+    } else if (e.target.classList.contains("act-del")) {
+      if (!confirm("¿Eliminar este perfil?")) return;
+      cfg.models = cfg.models.filter((m) => m.id !== id);
+      if (cfg.activeModelId === id) cfg.activeModelId = null;
       await ogApi.config.set(cfg);
       renderProfiles(cfg);
       if (cb) cb(cfg);
-      showToast(`Se detectaron ${list.length} modelo(s)`);
-    } catch (err) {
-      showToast("Error al detectar modelos");
-    } finally {
-      btn.textContent = orig;
-      btn.disabled = false;
     }
   }
+  document.getElementById("mb-profiles").addEventListener("click", onProfileAction);
 
-  async function testConnection(model) {
-    const btn = document.querySelector(`[data-id="${model.id}"].act-test`);
-    const orig = btn.textContent;
-    btn.textContent = "Probando...";
-    btn.disabled = true;
-    try {
-      const start = Date.now();
-      const res = await ogApi.models.test({ baseUrl: model.baseUrl, apiKey: model.apiKey });
-      const ms = Date.now() - start;
-      if (res.ok) showToast(`Conexi\u00f3n OK (${res.ms || ms} ms)`);
-      else showToast(`Error: ${res.error}`);
-    } catch (err) {
-      showToast("Error probando conexi\u00f3n");
-    } finally {
-      btn.textContent = orig;
-      btn.disabled = false;
-    }
+  // ---- Temas (4) ----
+  function setTheme(theme) {
+    document.documentElement.dataset.theme = theme;
+    // Actualizar config
+    (async () => {
+      const cfg = await ogApi.config.get();
+      cfg.theme = theme;
+      await ogApi.config.set(cfg);
+      if (cb) cb(cfg);
+    })();
+    // Marcar visual
+    ["claro", "gris", "oscuro", "verde"].forEach((th) => {
+      const btn = document.getElementById("theme-" + th);
+      if (th === theme) {
+        btn.classList.add("active");
+      } else {
+        btn.classList.remove("active");
+      }
+    });
   }
+  ["claro", "gris", "oscuro", "verde"].forEach((th) => {
+    document.getElementById("theme-" + th).addEventListener("click", () => setTheme(th));
+  });
 
-  async function editModel(model, cfg) {
-    const name = prompt("Nombre del perfil:", model.name);
-    if (!name) return;
-    const baseUrl = prompt("Base URL:", model.baseUrl);
-    if (baseUrl === null) return;
-    const apiKey = prompt("API Key (dejar vac\u00edo si no aplica):", model.apiKey || "");
-    if (apiKey === null) return;
-    const m = cfg.models.find((x) => x.id === model.id);
-    if (m) {
-      m.name = name;
-      m.baseUrl = baseUrl;
-      m.apiKey = apiKey;
-      m.models = [];
-      m.activeModel = null;
-    }
-    await ogApi.config.set(cfg);
-    renderProfiles(cfg);
-    if (cb) cb(cfg);
-  }
-
-  async function duplicateModel(model, cfg) {
-    const copy = { ...model, id: `${model.id}-copy-${Date.now()}`, name: `${model.name} (copia)` };
-    cfg.models.push(copy);
-    await ogApi.config.set(cfg);
-    renderProfiles(cfg);
-    if (cb) cb(cfg);
-  }
-
-  async function deleteModel(id, cfg) {
-    if (!confirm("Eliminar este perfil de modelo?")) return;
-    cfg.models = cfg.models.filter((m) => m.id !== id);
-    if (cfg.activeModelId === id) cfg.activeModelId = null;
-    await ogApi.config.set(cfg);
-    renderProfiles(cfg);
-    if (cb) cb(cfg);
-  }
-}
-
-function renderPresets(cfg) {
-  const grid = document.getElementById("mb-presets");
-  grid.innerHTML = "";
-  const configuredIds = new Set((cfg.models || []).map((m) => m.provider));
-  for (const p of PRESETS) {
-    const el = document.createElement("div");
-    el.className = "preset";
-    el.dataset.id = p.id;
-    el.innerHTML = `
-      <div class="p-name">${esc(p.name)}</div>
-      <div class="p-url">${esc(p.url || "—")}</div>
-    `;
-    if (configuredIds.has(p.id)) {
-      el.style.opacity = "0.55";
-      el.style.cursor = "default";
-      el.title = "Ya configurado";
-    }
-    grid.appendChild(el);
-  }
+  // Marcar tema activo actual
+  const activeTheme = cfg.theme || "claro";
+  const activeBtn = document.getElementById("theme-" + activeTheme);
+  if (activeBtn) activeBtn.classList.add("active");
 }
 
 function renderProfiles(cfg) {
@@ -203,7 +214,7 @@ function renderProfiles(cfg) {
   list.innerHTML = "";
   const models = cfg.models || [];
   if (!models.length) {
-    list.innerHTML = '<div style="padding:10px 14px;color:var(--text-muted);font-size:12px">No hay perfiles configurados.</div>';
+    list.innerHTML = '<div style="padding:10px 14px;color:var(--text-muted);font-size:12px">No hay perfiles guardados.</div>';
     return;
   }
   for (const m of models) {
@@ -211,16 +222,14 @@ function renderProfiles(cfg) {
     el.className = "profile-item";
     el.dataset.id = m.id;
     const active = cfg.activeModelId === m.id;
-    const n = m.models.length;
+    const hasKey = m.apiKey ? " <span style=\"color:var(--sb-accent);font-size:11px\">[clave cifrada]</span>" : "";
     el.innerHTML = `
-      <div class="p-name">${esc(m.name)} ${active ? '<span style="color:var(--sb-accent);font-size:11px">(activo)</span>' : ""}</div>
-      <div class="p-url">${esc(m.baseUrl || "—")} ${n ? `<span style="color:var(--text-muted)">· ${n} modelo(s)</span>` : ""}</div>
+      <div style="flex:1; min-width:0;">
+        <div class="p-name">${escapeHtml(m.name)}${active ? ' <span style="color:var(--sb-accent);font-size:11px">(activo)</span>' : ""}${hasKey}</div>
+        <div class="p-url">${escapeHtml(m.provider)} · ${escapeHtml(m.baseUrl || "—")}</div>
+      </div>
       <div class="p-actions">
         <button class="iconbtn-sm act-active" title="${active ? "Desactivar" : "Activar"}">${active ? "✓" : "⚡"}</button>
-        <button class="iconbtn-sm act-detect" title="Detectar modelos">⟳</button>
-        <button class="iconbtn-sm act-test" title="Probar conexi\u00f3n">⌁</button>
-        <button class="iconbtn-sm act-edit" title="Editar">✎</button>
-        <button class="iconbtn-sm act-dup" title="Duplicar">📋</button>
         <button class="iconbtn-sm act-del danger" title="Eliminar">×</button>
       </div>
     `;
@@ -228,18 +237,6 @@ function renderProfiles(cfg) {
   }
 }
 
-function esc(s) {
-  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-function showToast(msg) {
-  const t = document.createElement("div");
-  t.textContent = msg;
-  t.style.cssText = "position:fixed;top:110px;left:50%;transform:translateX(-50%);background:#18181b;color:#fff;padding:8px 14px;border-radius:8px;font-size:12px;z-index:200;opacity:0;transition:opacity .2s;";
-  document.body.appendChild(t);
-  requestAnimationFrame(() => (t.style.opacity = 1));
-  setTimeout(() => {
-    t.style.opacity = 0;
-    setTimeout(() => t.remove(), 200);
-  }, 2000);
+function escapeHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
