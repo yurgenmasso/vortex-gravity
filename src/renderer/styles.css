@@ -569,6 +569,24 @@ input, textarea {
 .send.stop:hover { background: #c43a3a; }
 .send svg { width: 18px; height: 18px; }
 
+/* ---------- Auto Free ---------- */
+.autofree-pill {
+  padding: 2px 10px;
+  border-radius: 20px;
+  border: var(--border-width) solid var(--border);
+  background: var(--surface);
+  font-size: 11px; font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.autofree-pill:hover { border-color: var(--border-hover); background: var(--surface-hover); color: var(--text); }
+.autofree-pill.active { background: var(--sb-accent); color: #fff; border-color: var(--sb-accent); }
+
+.consumption-wrap { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.consumption-ring { width: 28px; height: 28px; }
+.consumption-text { font-variant-numeric: tabular-nums; }
+
 /* ---------- Pestañas ---------- */
 .tab-panel { display: none; height: 100%; overflow: hidden; }
 .tab-panel.tab-hidden { display: none; }

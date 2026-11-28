@@ -5,6 +5,7 @@ const { execFileSync } = require("node:child_process");
 const { URL } = require("node:url");
 
 const { TOOLS, MAX_ITERATIONS, executeTool, xmlFallbackSystemPrompt, resolveSafe } = require("./agent");
+const freeRouter = require("./freeRouter");
 
 const USER_DATA = app.getPath("userData");
 const CONFIG_PATH = path.join(USER_DATA, "config.json");
@@ -292,6 +293,38 @@ function createWindow() {
         console.error("[SELFTEST] composer error:", String(e));
       }
 
+      // 6. Auto Free: clic rota entre Apagado, T1, T2, T3 y vuelve al inicio
+      try {
+        const t6 = await win.webContents.executeJavaScript(`
+          (() => {
+            const btn = document.getElementById('cb-autofree');
+            if (!btn) throw new Error('cb-autofree missing');
+            const initial = btn.textContent;
+            btn.click(); btn.click(); btn.click(); btn.click();
+            return btn.textContent === initial;
+          })();
+        `);
+        check("auto free rota", t6 === true);
+      } catch (e) {
+        check("auto free rota", false);
+        console.error("[SELFTEST] auto free error:", String(e));
+      }
+
+      // 7. Círculo de consumo de tokens existe
+      try {
+        const t7 = await win.webContents.executeJavaScript(`
+          (() => {
+            const circle = document.querySelector('.consumption-fill');
+            const text = document.getElementById('cb-consumption-text');
+            return !!circle && !!text;
+          })();
+        `);
+        check("consumo circle", t7 === true);
+      } catch (e) {
+        check("consumo circle", false);
+        console.error("[SELFTEST] consumption error:", String(e));
+      }
+
       // Resumen
       const fails = results.filter((r) => r.includes("FAIL")).length;
       console.log(`[SELFTEST] Resumen: ${results.length - fails}/${results.length} PASS`);
@@ -390,7 +423,7 @@ function buildBody(model, messages, apiKey) {
   return body;
 }
 
-ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, messages }) => {
+ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, messages, useFree, tierPreference }) => {
   if (streams.has(id)) streams.get(id).aborted = true;
   const controller = new AbortController();
   streams.set(id, { controller, aborted: false });
@@ -398,9 +431,25 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
   const sender = event.sender;
 
   const cfg = readConfig();
-  const modelProfile = modelProfileId ? cfg.models.find((m) => m.id === modelProfileId) : null;
-  const baseUrl = modelProfile ? modelProfile.baseUrl : "http://localhost:11434/v1";
-  const apiKey = modelProfile ? modelProfile.apiKey || "" : "";
+  let resolvedModel = model;
+  let baseUrl, apiKey;
+
+  if (useFree) {
+    const pool = freeRouter.buildPool(cfg);
+    const sel = freeRouter.selectModel(pool, tierPreference || 1);
+    if (!sel) {
+      sender.send("chat:error", id, "No hay modelos gratuitos disponibles en este nivel");
+      streams.delete(id);
+      return { ok: false, error: "No free models available" };
+    }
+    resolvedModel = sel.id;
+    baseUrl = sel.baseUrl;
+    apiKey = sel.apiKey;
+  } else {
+    const modelProfile = modelProfileId ? cfg.models.find((m) => m.id === modelProfileId) : null;
+    baseUrl = modelProfile ? modelProfile.baseUrl : "http://localhost:11434/v1";
+    apiKey = modelProfile ? modelProfile.apiKey || "" : "";
+  }
 
   (async () => {
     try {
@@ -411,7 +460,7 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
         "Cache-Control": "no-cache",
       };
       if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-      const body = buildBody(model, messages, apiKey);
+      const body = buildBody(resolvedModel, messages, apiKey);
 
       const res = await fetch(url, {
         method: "POST",
@@ -897,6 +946,49 @@ ipcMain.handle("audio:transcribe", async (_, { audioBase64, mimeType }) => {
   } catch (e) {
     return { ok: false, error: e.message };
   }
+});
+
+// ---------- IPC: Auto Free Router ----------
+ipcMain.handle("free:status", (_, { tierPreference = 1 } = {}) => {
+  const cfg = readConfig();
+  const pool = freeRouter.buildPool(cfg);
+  const status = {
+    ok: true,
+    pool: pool.map((m) => ({
+      id: m.id,
+      name: m.name,
+      provider: m.provider,
+      tier: m.tier,
+      cooledDown: freeRouter.isCooledDown(m.id),
+      source: m.source,
+    })),
+    coolDown: {},
+    sessionTokenUsage: freeRouter.sessionTokenUsage,
+    sessionTokenLimit: freeRouter.sessionTokenLimit,
+    selected: freeRouter.selectModel(pool, tierPreference) || null,
+  };
+  for (const [id, exp] of freeRouter.coolDown) {
+    status.coolDown[id] = exp;
+  }
+  return status;
+});
+
+ipcMain.handle("free:refresh", async () => {
+  try {
+    const models = await freeRouter.fetchOpenRouterModels();
+    const freeModels = models.filter((m) => freeRouter.isFreeModel(m));
+    return { ok: true, models: freeModels.map((m) => ({ id: m.id, name: m.name || m.id, tier: freeRouter.classifyTier(m.id) })) };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle("free:select", (_, { tierPreference = 1 }) => {
+  const cfg = readConfig();
+  const pool = freeRouter.buildPool(cfg);
+  const sel = freeRouter.selectModel(pool, tierPreference);
+  if (!sel) return { ok: false, error: "No hay modelos gratuitos disponibles en este nivel" };
+  return { ok: true, model: { id: sel.id, name: sel.name, provider: sel.provider, tier: sel.tier, baseUrl: sel.baseUrl, apiKey: sel.apiKey } };
 });
 
 // ---------- IPC: Files (árbol, leer, escribir) ----------

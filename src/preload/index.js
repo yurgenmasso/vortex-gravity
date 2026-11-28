@@ -54,6 +54,11 @@ contextBridge.exposeInMainWorld("ogApi", {
   audio: {
     transcribe: (opts) => ipcRenderer.invoke("audio:transcribe", opts),
   },
+  free: {
+    status: (opts) => ipcRenderer.invoke("free:status", opts),
+    refresh: () => ipcRenderer.invoke("free:refresh"),
+    select: (opts) => ipcRenderer.invoke("free:select", opts),
+  },
   app: {
     version: () => ipcRenderer.invoke("app:version"),
   },

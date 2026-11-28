@@ -18,9 +18,10 @@ vortex-open-gravity/
 │   ├── vortex-mark.png              # espiral solo (mitad izquierda), cuadrada centrada, transparente
 │   └── icon.ico                     # icono multiresolucion 256/128/64/48/32/16
 ├── src/main/
-│   ├── index.js         # Proceso principal: ventana, IPC config/modelos/sesiones/agente/archivos/terminal/cambios
-│   └── agent.js         # Motor agéntico: herramientas, executeTool, xmlFallbackSystemPrompt, resolveSafe
-├── src/preload/index.js # contextBridge ogApi (config, models, chat, session, workspace, files, changes, terminal, window, shell)
+│   ├── index.js         # Proceso principal: ventana, IPC config/modelos/sesiones/agente/archivos/terminal/cambios/audio/auto-free
+│   ├── agent.js         # Motor agéntico: herramientas, executeTool, xmlFallbackSystemPrompt, resolveSafe
+│   └── freeRouter.js    # Auto Free Router: descubrimiento y rotación de modelos gratuitos ($0 garantizado)
+├── src/preload/index.js # contextBridge ogApi (config, models, chat, session, workspace, files, changes, terminal, window, shell, audio, free, app)
 ├── src/renderer/
 │   ├── index.html       # UI: topbar, sidebar, agent view, 4 paneles tab, composer, modal modelos
 │   ├── styles.css       # Variables CSS, claro/oscuro, paleta VORTEX, paneles Files/Changes/Terminal/Browser
@@ -74,6 +75,16 @@ Archivos: `src/main/agent.js` + IPC en `src/main/index.js` (`chat:agent`, `chat:
 - `config.json` en `app.getPath('userData')`: tema, modelos, modelo activo, lista de sesiones.
 - `sessions/<id>.json`: sesiones guardadas en disco (sobreviven al cierre de la app).
 
+## 6. Auto Free Router — Modelos Gratuitos ($0 garantizado)
+
+Archivos: `src/main/freeRouter.js` + IPC en `src/main/index.js` (`free:status`, `free:refresh`, `free:select`) y renderer `src/renderer/chat.js` + `src/preload/index.js` (`ogApi.free.*`).
+
+- **Descubrimiento:** consulta `https://openrouter.ai/api/v1/models` (caché 30 min) y filtra solo modelos con precio 0 o sufijo `:free`. Fallback a lista curada si falla la red.
+- **Pool de modelos gratuitos:** combina modelos del usuario (OpenRouter, Groq, Gemini con llave configurada en `safeStorage`) y Ollama/Local. Cada uno se clasifica en Tier 1 (70B/235B/DeepSeek/Qwen3/Gemini Pro/Mistral Large), Tier 2 (32B/24B/Flash/Mixtral) o Tier 3 (8B/7B/Mini).
+- **Rotación:** al enviar un mensaje con "Auto Free" activo, `free:select` elige aleatoriamente un modelo del nivel seleccionado (T1/T2/T3) y el `main` resuelve `baseUrl`/`apiKey` internamente sin exponer la clave al renderer.
+- **Enfriamiento:** si un modelo falla (429, 503, 402 o timeout), se marca en `coolDown` por 5 minutos y no se vuelve a usar hasta que expire.
+- **Composer:** píldora `cb-autofree` que rota Apagado → T1 → T2 → T3 → Apagado; círculo SVG de consumo de tokens estimado de la sesión; contador `0/50,000` tokens.
+
 ## Validación obligatoria
 
 - `make_branding.py` ejecutado: 3 archivos en `assets/` con tamaño válido (vortex-logo.png, vortex-mark.png, icon.ico).
@@ -99,7 +110,7 @@ npm start          # o npm run dev
 
 Empaquetar instalador `.exe` (Windows, icono `assets/icon.ico`):
 ```powershell
-npm run dist       # NSIS -> VORTEX-Gravity-Setup-1.0.0.exe
+npm run dist       # NSIS -> VORTEX-Gravity-Setup-1.2.0.exe
 npm run pack       # directorio sin empaquetar
 ```
 
@@ -112,14 +123,15 @@ node node_modules/electron/install.js
 
 - `make_branding.py` (reescrito: umbral JPG, marca mitad izquierda)
 - `assets/vortex-logo.png`, `assets/vortex-mark.png`, `assets/icon.ico` (regenerados)
-- `package.json` (rebranding VORTEX Gravity)
-- `src/main/index.js` (ventana título, agente multi-paso, IPC files/terminal/changes, webviewTag, **cifrado safeStorage de API Keys, config:get devuelve claves enmascaradas**, modelos:list/test/chat:stream/chat:agent usan modelProfileId)
+- `package.json` (rebranding VORTEX Gravity, **versión 1.2.0**)
+- `src/main/index.js` (ventana título, agente multi-paso, IPC files/terminal/changes/audio, webviewTag, **cifrado safeStorage de API Keys, config:get devuelve claves enmascaradas**, modelos:list/test/chat:stream/chat:agent usan modelProfileId, **IPC free:status/free:refresh/free:select, chat:stream soporta useFree**)
 - `src/main/agent.js` (nuevo: motor agéntico, herramientas, XML fallback)
-- `src/preload/index.js` (expone files, changes, terminal, agent IPC)
-- `src/renderer/index.html` (rutas assets, 4 paneles tab, sin botones ventana HTML, **+ Nuevo chat**, mb-hint con texto de cifrado)
-- `src/renderer/styles.css` (correcciones visuales + CSS paneles tab, **sb-footer-brand oculto cuando colapsado, new-session con text-overflow: ellipsis**)
-- `src/renderer/app.js` (**eliminada delegación de clics duplicada en messagesEl**, limpieza de imports y funciones no usadas)
-- `src/renderer/chat.js` (agente Ask/Plan/Code, tarjetas UI, confirm Manual, **sendMessage envía modelProfileId en vez de apiKey**)
+- `src/main/freeRouter.js` (nuevo: Auto Free Router, descubrimiento OpenRouter, clasificación T1/T2/T3, coolDown, selección por nivel)
+- `src/preload/index.js` (expone files, changes, terminal, agent, **audio, free, app** IPC)
+- `src/renderer/index.html` (rutas assets, 4 paneles tab, sin botones ventana HTML, **+ Nuevo chat**, **cb-autofree, cb-consumption (círculo SVG de tokens)**)
+- `src/renderer/styles.css` (correcciones visuales + CSS paneles tab, **sb-footer-brand oculto cuando colapsado, new-session con text-overflow: ellipsis, autofree-pill, consumption-wrap**)
+- `src/renderer/app.js` (**eliminada delegación de clics duplicada en messagesEl**, limpieza de imports y funciones no usadas, update checker GitHub y7est)
+- `src/renderer/chat.js` (agente Ask/Plan/Code, tarjetas UI, confirm Manual, sendMessage envía modelProfileId, **integración Auto Free: useFree/tierPreference, updateAutoFreeUI, updateConsumption, contador de tokens de sesión**)
 - `src/renderer/tabs.js` (nuevo: Files, Changes, Terminal, Browser)
-- `src/renderer/models.js` (**detectModels/testConnection envían modelProfileId, editModel preserva clave existente si se deja vacío, renderProfiles muestra [clave guardada]**)
+- `src/renderer/models.js` (detectModels/testConnection envían modelProfileId, editModel preserva clave existente si se deja vacío, renderProfiles muestra [clave guardada])
 - `src/renderer/markdown.js` (sin cambios)

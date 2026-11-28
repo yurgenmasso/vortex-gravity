@@ -14,6 +14,9 @@ const micBtn = $("cb-mic");
 const filePicker = $("file-picker");
 const attachmentsEl = $("attachments");
 const tbTitle = $("tb-title");
+const autoFreeBtn = $("cb-autofree");
+const consumptionFill = document.querySelector(".consumption-fill");
+const consumptionText = $("cb-consumption-text");
 
 let state = {
   ogApi: null,
@@ -27,10 +30,13 @@ let state = {
   mode: "Ask",
   workspace: null,
   agentPendingId: null,
-  attachments: [], // [{name, type, dataUrl, size}]
+  attachments: [],
   micRecording: false,
   mediaRecorder: null,
   micChunks: [],
+  autoFree: null,
+  sessionTokens: 0,
+  SESSION_TOKEN_LIMIT: 50000,
 };
 
 /* ============ Init ============ */
@@ -56,6 +62,14 @@ export function initChat(ogApi) {
     const idx = order.indexOf(state.mode);
     state.mode = order[(idx + 1) % order.length];
     updateModePill();
+  });
+
+  // Auto Free: rota entre Apagado, T1, T2, T3
+  autoFreeBtn.addEventListener("click", () => {
+    const order = [null, { tier: 1 }, { tier: 2 }, { tier: 3 }];
+    const idx = order.findIndex((a) => a === null ? state.autoFree === null : state.autoFree && state.autoFree.tier === a.tier);
+    state.autoFree = order[(idx + 1) % order.length];
+    updateAutoFreeUI();
   });
 
   // Selector de modelos
@@ -173,6 +187,8 @@ export function initChat(ogApi) {
       return;
     }
   });
+
+  updateAutoFreeUI();
 }
 
 /* ============ Adjuntos ============ */
@@ -287,8 +303,8 @@ async function sendMessage() {
   const text = composerInput.value.trim();
   if ((!text && state.attachments.length === 0) || state.streaming) return;
 
-  // Si no hay modelo activo, error visible
-  if (!state.activeModel) {
+  // Si no hay modelo activo ni Auto Free, error visible
+  if (!state.activeModel && !state.autoFree) {
     createErrorMessage("Selecciona un modelo en el compositor antes de enviar.");
     return;
   }
@@ -320,16 +336,30 @@ async function sendMessage() {
   addMessage("user", userText);
 
   const messages = [{ role: "user", content: text }];
-  const modelId = state.activeModel.models?.[state.activeModel.activeModel] || state.activeModel.activeModel || "";
+  let payloadModel = state.activeModel ? (state.activeModel.models?.[state.activeModel.activeModel] || state.activeModel.activeModel || "") : "";
+  let payloadProfileId = state.activeModel ? state.activeModel.id : null;
+  let useFree = false;
+  let tierPreference = 1;
+  if (state.autoFree) {
+    useFree = true;
+    tierPreference = state.autoFree.tier;
+  }
+
   const payload = {
     id: state.sessionId || crypto.randomUUID(),
-    model: modelId,
-    modelProfileId: state.activeModel.id,
+    model: payloadModel,
+    modelProfileId: payloadProfileId,
+    useFree,
+    tierPreference,
     messages,
     mode: state.mode,
     workspace: state.workspace,
-    attachments: state.attachments.slice(), // enviamos copia vacía ya que ya se vació arriba; reenviamos por partes si el backend las soporta
+    attachments: state.attachments.slice(),
   };
+
+  const tokens = Math.ceil((text || "").length / 4);
+  state.sessionTokens += tokens;
+  updateConsumption();
 
   state.streaming = true;
   state.abortId = payload.id;
@@ -389,6 +419,8 @@ export function newSession() {
   state.streaming = false;
   state.agentPendingId = null;
   state.attachments = [];
+  state.sessionTokens = 0;
+  updateConsumption();
   renderAttachments();
   messagesEl.innerHTML = "";
   welcomeEl.style.display = "flex";
@@ -524,6 +556,24 @@ function updateModePill() {
   modePill.textContent = state.mode;
   modePill.className = "pill mode-pill";
   modePill.classList.add(`mode-${state.mode.toLowerCase()}`);
+}
+
+function updateAutoFreeUI() {
+  if (!state.autoFree) {
+    autoFreeBtn.textContent = "Auto: Apagado";
+    autoFreeBtn.classList.remove("active");
+  } else {
+    autoFreeBtn.textContent = `Auto: T${state.autoFree.tier}`;
+    autoFreeBtn.classList.add("active");
+  }
+}
+
+function updateConsumption() {
+  if (!consumptionFill || !consumptionText) return;
+  const pct = Math.min(state.sessionTokens / state.SESSION_TOKEN_LIMIT, 1);
+  const offset = 75 * (1 - pct);
+  consumptionFill.style.strokeDashoffset = offset;
+  consumptionText.textContent = `${state.sessionTokens.toLocaleString()}/${state.SESSION_TOKEN_LIMIT.toLocaleString()}`;
 }
 
 function renderModelDropdown() {
