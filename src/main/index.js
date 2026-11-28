@@ -435,16 +435,36 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
   let baseUrl, apiKey;
 
   if (useFree) {
-    const pool = freeRouter.buildPool(cfg);
-    const sel = freeRouter.selectModel(pool, tierPreference || 1);
-    if (!sel) {
-      sender.send("chat:error", id, "No hay modelos gratuitos disponibles en este nivel");
-      streams.delete(id);
-      return { ok: false, error: "No free models available" };
+    let lastErr = null;
+    for (let attempt = 0; attempt < freeRouter.MAX_RETRIES_PER_TURN; attempt++) {
+      const sel = freeRouter.selectFreeModel(cfg);
+      if (sel.error) {
+        sender.send("chat:error", id, "No hay proveedor gratuito configurado. Agrega una llave de OpenRouter, Groq o Gemini en Configuración, o instala Ollama localmente.");
+        streams.delete(id);
+        return { ok: false, error: "NO_FREE_PROVIDER_CONFIGURED" };
+      }
+      resolvedModel = sel.model.id;
+      baseUrl = sel.model.baseUrl;
+      apiKey = sel.model.apiKey;
+      try {
+        const result = await attemptFreeStream(sender, id, resolvedModel, baseUrl, apiKey, messages, controller);
+        if (result.ok) return { ok: true };
+        lastErr = result.error;
+        if (result.retryable && result.retryAfterMs) {
+          freeRouter.markCoolDown(resolvedModel, result.retryAfterMs);
+        } else if (result.retryable) {
+          freeRouter.markCoolDown(resolvedModel);
+        }
+        continue;
+      } catch (e) {
+        lastErr = e.message;
+        freeRouter.markCoolDown(resolvedModel);
+        continue;
+      }
     }
-    resolvedModel = sel.id;
-    baseUrl = sel.baseUrl;
-    apiKey = sel.apiKey;
+    sender.send("chat:error", id, `Todos los modelos gratuitos fallaron (${freeRouter.MAX_RETRIES_PER_TURN} intentos): ${lastErr}`);
+    streams.delete(id);
+    return { ok: false, error: lastErr || "Todos los modelos fallaron" };
   } else {
     const modelProfile = modelProfileId ? cfg.models.find((m) => m.id === modelProfileId) : null;
     baseUrl = modelProfile ? modelProfile.baseUrl : "http://localhost:11434/v1";
@@ -524,6 +544,69 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
 
   return { ok: true };
 });
+
+async function attemptFreeStream(sender, id, model, baseUrl, apiKey, messages, controller) {
+  const url = new URL("/chat/completions", baseUrl || "http://localhost:11434/v1").toString();
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+    "Cache-Control": "no-cache",
+  };
+  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+  const body = buildBody(model, messages, apiKey);
+
+  let res;
+  try {
+    res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal });
+  } catch (e) {
+    return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
+  }
+  if (!res.ok) {
+    const txt = await res.text();
+    const retryable = freeRouter.isRetryableError(res.status);
+    let retryAfterMs = null;
+    if (retryable) {
+      retryAfterMs = freeRouter.parseRetryAfter(res.headers.raw ? res.headers.raw() : res.headers);
+    }
+    return { ok: false, error: `HTTP ${res.status}: ${txt}`, retryable, retryAfterMs };
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    while (true) {
+      if (controller.signal.aborted) { return { ok: true, aborted: true }; }
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        if (controller.signal.aborted) { return { ok: true, aborted: true }; }
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const payload = trimmed.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        try {
+          const json = JSON.parse(payload);
+          const choice = json.choices && json.choices[0];
+          const delta = choice && choice.delta ? choice.delta : {};
+          const content = delta.content || "";
+          const role = delta.role || "";
+          if (content || role) {
+            sender.send("chat:chunk", id, { content, role, done: false });
+          }
+        } catch (_) {}
+      }
+    }
+    sender.send("chat:end", id, false);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
+  }
+}
 
 ipcMain.handle("chat:abort", (_, { id }) => {
   const entry = streams.get(id);
@@ -876,6 +959,47 @@ ipcMain.handle("session:delete", (_, id) => {
   return { ok: true };
 });
 
+ipcMain.handle("session:rename", (_, { id, title }) => {
+  const safeTitle = String(title || "").trim().slice(0, 60);
+  if (!safeTitle) return { ok: false, error: "Título vacío" };
+  try {
+    const record = JSON.parse(fs.readFileSync(sessionPath(id), "utf8"));
+    record.title = safeTitle;
+    record.updatedAt = Date.now();
+    fs.writeFileSync(sessionPath(id), JSON.stringify(record, null, 2), "utf8");
+  } catch (_) {
+    return { ok: false, error: "Sesión no encontrada" };
+  }
+  const cfg = readConfig();
+  const entry = cfg.sessions.find((s) => s.id === id);
+  if (entry) {
+    entry.title = safeTitle;
+    entry.updatedAt = Date.now();
+    writeConfig(cfg);
+  }
+  return { ok: true, title: safeTitle };
+});
+
+ipcMain.handle("session:export", async (_, { id }) => {
+  try {
+    const record = JSON.parse(fs.readFileSync(sessionPath(id), "utf8"));
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: `VORTEX-${record.title.replace(/[^a-z0-9]/gi, "_")}.md`,
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+      title: "Exportar chat",
+    });
+    if (canceled) return { ok: false, error: "Cancelado" };
+    const lines = [`# ${record.title}`, "", `Exportado: ${new Date(record.updatedAt).toISOString()}`, ""];
+    (record.messages || []).forEach((m) => {
+      lines.push(`## ${m.role}`, "", m.content, "");
+    });
+    fs.writeFileSync(filePath, lines.join("\n"), "utf8");
+    return { ok: true, path: filePath };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
 // ---------- IPC: workspace ----------
 ipcMain.handle("workspace:open", async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
@@ -959,16 +1083,22 @@ ipcMain.handle("free:status", (_, { tierPreference = 1 } = {}) => {
       name: m.name,
       provider: m.provider,
       tier: m.tier,
-      cooledDown: freeRouter.isCooledDown(m.id),
+      cooledDown: !freeRouter.isCooledDown(m.id),
       source: m.source,
     })),
     coolDown: {},
-    sessionTokenUsage: freeRouter.sessionTokenUsage,
-    sessionTokenLimit: freeRouter.sessionTokenLimit,
-    selected: freeRouter.selectModel(pool, tierPreference) || null,
+    sessionTokenUsage: 0,
+    sessionTokenLimit: 0,
+    selected: null,
   };
-  for (const [id, exp] of freeRouter.coolDown) {
-    status.coolDown[id] = exp;
+  const selection = freeRouter.selectFreeModel(cfg);
+  if (!selection.error) {
+    status.selected = { model: selection.model.id, tier: selection.tier, reason: selection.reason };
+  } else {
+    status.selected = { error: selection.error };
+  }
+  for (const [id, entry] of freeRouter.coolDown) {
+    status.coolDown[id] = entry.until;
   }
   return status;
 });
@@ -983,12 +1113,11 @@ ipcMain.handle("free:refresh", async () => {
   }
 });
 
-ipcMain.handle("free:select", (_, { tierPreference = 1 }) => {
+ipcMain.handle("free:select", (_, { tierPreference = 1 } = {}) => {
   const cfg = readConfig();
-  const pool = freeRouter.buildPool(cfg);
-  const sel = freeRouter.selectModel(pool, tierPreference);
-  if (!sel) return { ok: false, error: "No hay modelos gratuitos disponibles en este nivel" };
-  return { ok: true, model: { id: sel.id, name: sel.name, provider: sel.provider, tier: sel.tier, baseUrl: sel.baseUrl, apiKey: sel.apiKey } };
+  const selection = freeRouter.selectFreeModel(cfg);
+  if (selection.error) return { ok: false, error: selection.error };
+  return { ok: true, model: { id: selection.model.id, name: selection.model.name, provider: selection.model.provider, tier: selection.tier, baseUrl: selection.model.baseUrl, apiKey: selection.model.apiKey } };
 });
 
 // ---------- IPC: Files (árbol, leer, escribir) ----------

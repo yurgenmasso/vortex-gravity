@@ -54,54 +54,169 @@
           <span class="topbar-title" id="tb-title">VORTEX Gravity</span>
         </div>
         <div class="topbar-tabs" id="topbar-tabs">
-          <button class="tab" data-tab="agent" aria-selected="true">Agent</button>
-          <button class="tab" data-tab="files">Files</button>
-          <button class="tab" data-tab="changes">Changes</button>
-          <button class="tab" data-tab="terminal">Terminal</button>
-          <button class="tab" data-tab="browser">Browser</button>
+          <!-- Pestañas renderizadas dinámicamente por tabs.js -->
         </div>
+        <button class="tab-new" id="tab-new" title="Nueva pestaña de terminal">+</button>
       </header>
 
-      <div class="conversation-wrap" id="conversation-wrap">
-        <div class="welcome" id="welcome">
-          <div class="wl-brand"><img id="wl-logo" src="../../assets/vortex-logo.png" alt="VORTEX Gravity"></div>
-          <h1 class="wl-title">¿Qué vamos a construir hoy?</h1>
-          <p class="wl-sub">Inicia un chat con tu modelo favorito.</p>
-        </div>
-        <div class="messages-wrap" id="messages-wrap">
-          <div class="messages" id="messages"></div>
-        </div>
-      </div>
-
-      <div class="composer-wrap" id="composer-wrap">
-        <div class="composer-inner">
-          <div class="attachments" id="attachments"></div>
-          <input type="file" id="file-picker" multiple hidden accept=".png,.jpg,.jpeg,.webp,.txt,.md,.js,.ts,.py,.json,.html,.css,.csv">
-          <div class="composer-bar">
-            <div class="cb-left">
-              <button class="iconbtn" id="cb-attach" title="Adjuntar archivos e imágenes">+</button>
-              <div class="pill mode-pill" id="cb-mode">Ask</div>
-              <div class="model-select" id="cb-model">
-                <span class="model-label" id="cb-model-label">Modelo</span>
-                <button class="dropdown-btn" id="cb-model-btn" title="Seleccionar modelo">&blacktriangledown;</button>
-                <button class="config-model" id="cb-model-config">Configurar modelos...</button>
-              </div>
-              <div class="pill autofree-pill" id="cb-autofree" title="Auto Free (modelos $0) rotan por nivel">Auto: Apagado</div>
+      <!-- Paneles de pestañas (uno visible a la vez) -->
+      <div class="tab-panels" id="tab-panels">
+        <!-- Panel Agent: conversación activa -->
+        <div class="tab-panel tab-agent active" id="panel-agent">
+          <div class="conversation-wrap" id="conversation-wrap">
+            <div class="welcome" id="welcome">
+              <div class="wl-brand"><img id="wl-logo" src="../../assets/vortex-logo.png" alt="VORTEX Gravity"></div>
+              <h1 class="wl-title">¿Qué vamos a construir hoy?</h1>
+              <p class="wl-sub">Inicia un chat con tu modelo favorito.</p>
             </div>
-            <div class="cb-right">
-              <div class="consumption-wrap" id="cb-consumption" title="Consumo de tokens de la sesión (estimado)">
-                <svg class="consumption-ring" width="28" height="28" viewBox="0 0 32 32">
-                  <circle class="consumption-bg" cx="16" cy="16" r="12" stroke="var(--border)" stroke-width="3" fill="none"></circle>
-                  <circle class="consumption-fill" cx="16" cy="16" r="12" stroke="var(--sb-accent)" stroke-width="3" fill="none" stroke-dasharray="75" stroke-dashoffset="75" style="transform:rotate(-90deg);transform-origin:16px 16px;"></circle>
-                </svg>
-                <span class="consumption-text" id="cb-consumption-text">0/0</span>
-              </div>
-              <button class="iconbtn" id="cb-mic" title="Dictado por voz">🎤</button>
-              <button class="send" id="cb-send" title="Enviar">▶</button>
+            <div class="messages-wrap" id="messages-wrap">
+              <div class="messages" id="messages"></div>
             </div>
           </div>
-          <textarea id="composer-input" placeholder="Escribe un mensaje..."></textarea>
+          <div class="composer-wrap" id="composer-wrap">
+            <div class="composer-inner">
+              <div class="attachments" id="attachments"></div>
+              <input type="file" id="file-picker" multiple hidden accept=".png,.jpg,.jpeg,.webp,.txt,.md,.js,.ts,.py,.json,.html,.css,.csv">
+              <div class="composer-bar">
+                <div class="cb-left">
+                  <button class="iconbtn" id="cb-attach" title="Adjuntar archivos e imágenes">+</button>
+                  <div class="pill mode-pill" id="cb-mode">Ask</div>
+                  <div class="model-select" id="cb-model">
+                    <span class="model-label" id="cb-model-label">Modelo</span>
+                    <button class="dropdown-btn" id="cb-model-btn" title="Seleccionar modelo">&blacktriangledown;</button>
+                    <button class="config-model" id="cb-model-config">Configurar API keys...</button>
+                  </div>
+                  <div class="pill autofree-pill" id="cb-autofree" title="Auto Free (modelos $0) con recuperación T1→T2→T3">Auto Free ▾</div>
+                  <span class="autofree-tier" id="cb-autofree-tier">—</span>
+                </div>
+                <div class="cb-right">
+                  <div class="consumption-wrap" id="cb-consumption" title="Consumo de tokens de la sesión (estimado)">
+                    <svg class="consumption-ring" width="28" height="28" viewBox="0 0 32 32">
+                      <circle class="consumption-bg" cx="16" cy="16" r="12" stroke="var(--border)" stroke-width="3" fill="none"></circle>
+                      <circle class="consumption-fill" cx="16" cy="16" r="12" stroke="var(--sb-accent)" stroke-width="3" fill="none" stroke-dasharray="75" stroke-dashoffset="75" style="transform:rotate(-90deg);transform-origin:16px 16px;"></circle>
+                    </svg>
+                    <span class="consumption-text" id="cb-consumption-text">0/0</span>
+                  </div>
+                  <button class="iconbtn" id="cb-mic" title="Dictado por voz">🎤</button>
+                  <button class="send" id="cb-send" title="Enviar">▶</button>
+                </div>
+              </div>
+              <textarea id="composer-input" placeholder="Escribe un mensaje..."></textarea>
+            </div>
+          </div>
         </div>
+
+        <!-- Panel Files -->
+        <div class="tab-panel tab-files" id="panel-files">
+          <div class="files-layout">
+            <div class="files-tree-panel">
+              <div class="files-toolbar">
+                <input type="text" class="files-filter" placeholder="Buscar archivos...">
+              </div>
+              <div class="files-tree" id="files-tree"></div>
+              <div class="files-empty" id="files-empty" style="display:none;">Abre una carpeta para ver los archivos.</div>
+            </div>
+            <div class="files-editor-panel">
+              <div class="files-tabs-bar" id="files-tabs-bar"></div>
+              <div class="monaco-container">
+                <div class="monaco-empty">Selecciona un archivo para editar.</div>
+                <div id="monaco-editor"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel Changes -->
+        <div class="tab-panel tab-changes" id="panel-changes">
+          <div class="changes-panel">
+            <div class="changes-toolbar">
+              <div class="changes-title">Cambios en el workspace</div>
+            </div>
+            <div class="changes-list" id="changes-list"></div>
+            <div class="changes-diff">
+              <div class="diff-header">
+                <div class="diff-file" id="diff-file">—</div>
+              </div>
+              <div class="diff-content" id="diff-content">Selecciona un archivo para ver el diff.</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel Terminal -->
+        <div class="tab-panel tab-terminal" id="panel-terminal">
+          <div class="terminal-panel">
+            <div class="terminal-toolbar">
+              <div class="terminal-path" id="terminal-path">Sin carpeta abierta</div>
+              <div class="terminal-actions">
+                <button class="iconbtn" id="terminal-clear" title="Limpiar pantalla">⌧</button>
+              </div>
+            </div>
+            <div class="terminal-output" id="terminal-output"></div>
+            <div class="terminal-input-wrap">
+              <span class="terminal-prompt">▶</span>
+              <input type="text" id="terminal-input" placeholder="Escribe un comando...">
+            </div>
+          </div>
+        </div>
+
+        <!-- Panel Browser -->
+        <div class="tab-panel tab-browser" id="panel-browser">
+          <div class="browser-panel">
+            <div class="browser-toolbar">
+              <div class="browser-quick">
+                <button class="iconbtn" id="browser-back" title="Atrás">◀</button>
+                <button class="iconbtn" id="browser-forward" title="Adelante">▶</button>
+                <button class="iconbtn" id="browser-reload" title="Recargar">↻</button>
+              </div>
+              <input type="text" class="browser-url" id="browser-url" placeholder="https://...">
+            </div>
+            <webview id="browser-webview" src="about:blank" style="flex:1;"></webview>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Diálogo: Renombrar chat -->
+  <div class="modal" id="rename-modal">
+    <div class="modal-backdrop" id="rename-backdrop"></div>
+    <div class="modal-panel" style="width:420px;">
+      <div class="modal-head">
+        <h3>Renombrar chat</h3>
+        <button class="mb-close" id="rename-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label>Título</label>
+          <input type="text" id="rename-input" placeholder="Título del chat (máx. 60 caracteres)" maxlength="60">
+        </div>
+        <div id="rename-status" class="form-status"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="rename-cancel">Cancelar</button>
+        <button class="btn btn-primary" id="rename-save">Guardar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Diálogo: Confirmar eliminación -->
+  <div class="modal" id="delete-modal">
+    <div class="modal-backdrop" id="delete-backdrop"></div>
+    <div class="modal-panel" style="width:420px;">
+      <div class="modal-head">
+        <h3>Eliminar chat</h3>
+        <button class="mb-close" id="delete-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label>¿Estás seguro?</label>
+          <span id="delete-target" style="color:var(--text-muted);font-weight:600;"></span>
+        </div>
+        <div id="delete-status" class="form-status"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn btn-ghost" id="delete-cancel">Cancelar</button>
+        <button class="btn btn-ghost danger" id="delete-confirm">Eliminar</button>
       </div>
     </div>
   </div>
@@ -119,7 +234,6 @@
           <button class="modal-tab" data-tab="apariencia">Apariencia</button>
         </div>
 
-        <!-- Pestaña 1: Modelos y API -->
         <div class="modal-tab-panel active" id="panel-modelos">
           <div class="mb-section">
             <div class="mb-section-title">Agregar / editar perfil</div>
@@ -163,7 +277,6 @@
           </div>
         </div>
 
-        <!-- Pestaña 2: Apariencia (4 temas) -->
         <div class="modal-tab-panel" id="panel-apariencia">
           <div class="mb-section">
             <div class="mb-section-title">Tema de la aplicación</div>

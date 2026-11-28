@@ -15,6 +15,7 @@ const filePicker = $("file-picker");
 const attachmentsEl = $("attachments");
 const tbTitle = $("tb-title");
 const autoFreeBtn = $("cb-autofree");
+const autoFreeTier = $("cb-autofree-tier");
 const consumptionFill = document.querySelector(".consumption-fill");
 const consumptionText = $("cb-consumption-text");
 
@@ -35,6 +36,7 @@ let state = {
   mediaRecorder: null,
   micChunks: [],
   autoFree: null,
+  autoFreeTierName: null,
   sessionTokens: 0,
   SESSION_TOKEN_LIMIT: 50000,
 };
@@ -64,12 +66,9 @@ export function initChat(ogApi) {
     updateModePill();
   });
 
-  // Auto Free: rota entre Apagado, T1, T2, T3
-  autoFreeBtn.addEventListener("click", () => {
-    const order = [null, { tier: 1 }, { tier: 2 }, { tier: 3 }];
-    const idx = order.findIndex((a) => a === null ? state.autoFree === null : state.autoFree && state.autoFree.tier === a.tier);
-    state.autoFree = order[(idx + 1) % order.length];
-    updateAutoFreeUI();
+  // Auto Free: abre menú desplegable con niveles y modelos manuales
+  autoFreeBtn.addEventListener("click", async () => {
+    renderAutoFreeDropdown();
   });
 
   // Selector de modelos
@@ -524,9 +523,15 @@ function persistSession() {
     const content = contentEl ? contentEl.textContent : "";
     items.push({ role, content });
   });
+  let title = items[0]?.content?.slice(0, 40) || "Nuevo chat";
+  // Auto-título: si el título actual es "Nuevo chat" y hay mensajes, usar los primeros 40 chars del primero
+  const currentTitle = tbTitle ? tbTitle.textContent : "";
+  if (currentTitle === "Nuevo chat" && items.length > 0) {
+    title = items[0].content.slice(0, 40);
+  }
   const session = {
     id: state.sessionId,
-    title: items[0]?.content?.slice(0, 40) || "Nuevo chat",
+    title,
     updatedAt: Date.now(),
     messages: items,
     workspace: state.workspace,
@@ -534,6 +539,38 @@ function persistSession() {
   state.ogApi.session.save(session).then(({ id }) => {
     state.sessionId = id;
     refreshSessionList();
+    if (tbTitle && title !== "Nuevo chat") {
+      tbTitle.textContent = title;
+    }
+  });
+}
+
+export async function exportSessionMd(sessionId) {
+  try {
+    const res = await state.ogApi.session.export({ id: sessionId });
+    if (res.ok) {
+      showToast(`Exportado a ${res.path}`);
+      return res.path;
+    } else {
+      showToast(res.error || "Error al exportar");
+      return null;
+    }
+  } catch (e) {
+    showToast("Error al exportar: " + esc(e.message));
+    return null;
+  }
+}
+
+export function copySessionSummary(messages) {
+  const lines = [];
+  for (const m of messages) {
+    lines.push(`${m.role}: ${m.content}`);
+  }
+  const text = lines.join("\n\n");
+  return navigator.clipboard.writeText(text).then(() => {
+    showToast("Copiado al portapapeles");
+  }).catch((err) => {
+    showToast("No se pudo copiar: " + esc(err.message));
   });
 }
 
@@ -560,12 +597,111 @@ function updateModePill() {
 
 function updateAutoFreeUI() {
   if (!state.autoFree) {
-    autoFreeBtn.textContent = "Auto: Apagado";
+    autoFreeBtn.textContent = "Auto Free ▾";
     autoFreeBtn.classList.remove("active");
+    autoFreeTier.textContent = "—";
+    autoFreeTier.style.color = "var(--text-muted)";
   } else {
-    autoFreeBtn.textContent = `Auto: T${state.autoFree.tier}`;
+    autoFreeBtn.textContent = "Auto Free ▾";
     autoFreeBtn.classList.add("active");
+    autoFreeTier.textContent = `T${state.autoFree.tier} · ${state.autoFreeTierName || state.autoFree.modelId || ""}`;
+    autoFreeTier.style.color = "var(--sb-accent)";
   }
+}
+
+function renderAutoFreeDropdown() {
+  closeDropdown();
+  const list = document.createElement("div");
+  list.className = "model-list";
+  list.style.cssText = "width:260px;";
+
+  const header = document.createElement("div");
+  header.style.cssText = "padding:8px 10px;border-bottom:1px solid var(--border);font-size:11px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.6px;";
+  header.textContent = "Modelos gratuitos";
+  list.appendChild(header);
+
+  const makeItem = (label, sub, onClick, active) => {
+    const item = document.createElement("div");
+    item.className = "model-item";
+    item.style.cssText = "padding:8px 10px;border-bottom:1px solid var(--border);font-size:12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;";
+    const left = document.createElement("span");
+    left.textContent = label;
+    left.style.whiteSpace = "nowrap";
+    left.style.overflow = "hidden";
+    left.style.textOverflow = "ellipsis";
+    left.style.minWidth = "0";
+    item.appendChild(left);
+    if (sub) {
+      const span = document.createElement("span");
+      span.textContent = sub;
+      span.style.fontSize = "10px";
+      span.style.color = "var(--text-muted)";
+      item.appendChild(span);
+    }
+    if (active) {
+      const mark = document.createElement("span");
+      mark.textContent = "✓";
+      mark.style.color = "var(--sb-accent)";
+      mark.style.fontWeight = "700";
+      item.appendChild(mark);
+    }
+    item.addEventListener("click", onClick);
+    list.appendChild(item);
+  };
+
+  // Apagado
+  makeItem("Desactivado", null, () => {
+    state.autoFree = null;
+    state.autoFreeTierName = null;
+    updateAutoFreeUI();
+    closeDropdown();
+  }, !state.autoFree);
+
+  // Niveles T1, T2, T3
+  for (const tier of [1, 2, 3]) {
+    const tierLabels = { 1: "T1 — Razonamiento y código", 2: "T2 — Balanceados", 3: "T3 — Respaldo ligero" };
+    makeItem(tierLabels[tier], "Selección automática por nivel", async () => {
+      try {
+        const sel = await state.ogApi.free.select({ tierPreference: tier });
+        if (sel.ok) {
+          state.autoFree = { tier, modelId: sel.model.id };
+          state.autoFreeTierName = sel.model.name;
+          updateAutoFreeUI();
+        } else {
+          showToast("No hay proveedor gratuito disponible en este nivel");
+        }
+      } catch (_) {
+        showToast("Error al seleccionar modelo gratuito");
+      }
+      closeDropdown();
+    }, state.autoFree && state.autoFree.tier === tier);
+  }
+
+  // Separador
+  const sep = document.createElement("div");
+  sep.style.cssText = "height:1px;background:var(--border);margin:6px 0;";
+  list.appendChild(sep);
+
+  // Modelos manuales
+  makeItem("Modelos manuales", "Seleccionar un modelo específico", () => {
+    renderModelDropdown();
+    closeDropdown();
+  });
+
+  // Configurar API keys
+  makeItem("Configurar API keys…", "OpenRouter, Groq, Gemini, Ollama", () => {
+    openModelManager();
+    closeDropdown();
+  });
+
+  modelSelect.appendChild(list);
+
+  window.addEventListener("click", function closeOnOutside(e) {
+    if (!list.contains(e.target) && e.target !== autoFreeBtn) {
+      list.remove();
+      window.removeEventListener("click", closeOnOutside);
+    }
+  }, { once: true });
 }
 
 function updateConsumption() {

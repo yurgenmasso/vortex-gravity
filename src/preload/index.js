@@ -32,6 +32,8 @@ contextBridge.exposeInMainWorld("ogApi", {
     get: (id) => ipcRenderer.invoke("session:get", id),
     save: (s) => ipcRenderer.invoke("session:save", s),
     delete: (id) => ipcRenderer.invoke("session:delete", id),
+    rename: (opts) => ipcRenderer.invoke("session:rename", opts),
+    export: (opts) => ipcRenderer.invoke("session:export", opts),
   },
   workspace: {
     open: () => ipcRenderer.invoke("workspace:open"),

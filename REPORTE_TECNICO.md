@@ -21,13 +21,15 @@ vortex-open-gravity/
 │   ├── index.js         # Proceso principal: ventana, IPC config/modelos/sesiones/agente/archivos/terminal/cambios/audio/auto-free
 │   ├── agent.js         # Motor agéntico: herramientas, executeTool, xmlFallbackSystemPrompt, resolveSafe
 │   └── freeRouter.js    # Auto Free Router: descubrimiento y rotación de modelos gratuitos ($0 garantizado)
-├── src/preload/index.js # contextBridge ogApi (config, models, chat, session, workspace, files, changes, terminal, window, shell, audio, free, app)
+├── src/preload/index.js # contextBridge ogApi (config, models, chat, session{list,get,save,delete,rename,export}, workspace, files, changes, terminal, window, shell, audio, free, app)
 ├── src/renderer/
 │   ├── index.html       # UI: topbar, sidebar, agent view, 4 paneles tab, composer, modal modelos
 │   ├── styles.css       # Variables CSS, claro/oscuro, paleta VORTEX, paneles Files/Changes/Terminal/Browser
-│   ├── app.js           # Boot: sidebar, sesiones, tema, agente (eventos multi-paso), tabs init
-│   ├── chat.js          # Conversacion + agente Ask/Plan/Code: streaming, tool calls, confirm Manual, tarjetas UI
-│   ├── tabs.js          # 4 pestañas: Files (monaco), Changes (diff), Terminal (spawn), Browser (webview)
+│   ├── app.js           # Boot: sidebar, sesiones, tema, agente (eventos multi-paso), tabs init, menú ⋮ sesión
+│   ├── chat.js          # Conversacion + agente Ask/Plan/Code: streaming, tool calls, confirm Manual, tarjetas UI, Auto Free
+│   ├── tabs.js          # 4 pestañas: Files (monaco), Changes (diff), Terminal (spawn/kill por pestaña), Browser (webview)
+│   ├── markdown.js      # Renderizador Markdown con sanitización XSS (escape &<>"', enlaces solo http/https, rel noopener noreferrer)
+│   ├── models.js        # Gestión de perfiles de modelo/API con safeStorage
 │   ├── models.js        # Gestor universal de modelos (modal, presets, detectar, probar)
 │   └── markdown.js      # Renderizador Markdown (bloques de código con Copiar)
 └── node_modules/        # electron, electron-builder, monaco-editor (no versionar)
@@ -98,6 +100,22 @@ Archivos: `src/main/freeRouter.js` + IPC en `src/main/index.js` (`free:status`, 
 
 **Delegación duplicada de clics en `messagesEl`:** Tanto `src/renderer/app.js` (líneas 70-102) como `src/renderer/chat.js` (líneas 122-157) adjuntaban un `click` listener al mismo elemento `#messages`. Al hacer clic en "Aprobar y ejecutar" o "Ejecutar"/"Rechazar" de una tarjeta de herramienta, ambos handlers se disparaban: el primero procesaba la acción y removía la tarjeta/sesión; el segundo intentaba procesar la misma acción sobre una sesión ya eliminada, fallando silenciosamente. Se eliminó la delegación de `app.js` (la de `chat.js` es la fuente de verdad).
 
+## Paso 1C — Parche quirúrgico verificación
+
+### 1. Puente IPC preload ↔ main y multiterminal
+- **Preload (`src/preload/index.js`):** agregados `session.rename` y `session.export` al contextBridge. Todos los canales invocados por el renderer (`session:rename`, `session:export`, `free:status`, `free:select`, `terminal:spawn/send/kill/read`) están expuestos explícitamente. No se expone `ipcRenderer` genérico.
+- **Multiterminal (`src/renderer/tabs.js` + `src/main/index.js`):** cada pestaña `Terminal N` tiene identificador único (`terminal-1`, `terminal-2`, ...). Al cerrar (`×`) se invoca `terminal:kill` con el ID del subproceso de esa pestaña, terminando únicamente ese subproceso sin afectar las demás ni dejar huérfanos.
+
+### 2. Clasificación por nombre real del modelo
+- `freeRouter.js`: `classifyTier` ahora evalúa `m.activeModel || m.id` (nombre real del modelo, ej. `deepseek/deepseek-chat:free`) en lugar del ID genérico del proveedor (`groq`, `openrouter`, `ollama`). `getUserFreeProfiles` usa `classifyTier(m.activeModel || m.id)`.
+
+### 3. Sanitización estricta Markdown XSS
+- `markdown.js`: `escHtml` escapa `&`, `<`, `>`, `"`, `'`. Enlaces `[texto](url)` validan esquema `http:`/`https:` (rechazan `javascript:`, `data:`, `file:`, `vbscript:`), llevan `rel="noopener noreferrer"`, y tanto texto como URL se escapan antes de inyectar en HTML.
+
+### 4. Verificación headless
+- `tests/router_and_chats.test.js`: 48 pruebas, **48/48 PASS, 0 fail**.
+- `node --check`: pasa en todos los archivos JS modificados (7 CommonJS + 4 ESM).
+
 ## Cómo arrancar
 
 Requisitos: Node.js + Python (solo para regenerar branding).
@@ -126,12 +144,13 @@ node node_modules/electron/install.js
 - `package.json` (rebranding VORTEX Gravity, **versión 1.2.0**)
 - `src/main/index.js` (ventana título, agente multi-paso, IPC files/terminal/changes/audio, webviewTag, **cifrado safeStorage de API Keys, config:get devuelve claves enmascaradas**, modelos:list/test/chat:stream/chat:agent usan modelProfileId, **IPC free:status/free:refresh/free:select, chat:stream soporta useFree**)
 - `src/main/agent.js` (nuevo: motor agéntico, herramientas, XML fallback)
-- `src/main/freeRouter.js` (nuevo: Auto Free Router, descubrimiento OpenRouter, clasificación T1/T2/T3, coolDown, selección por nivel)
-- `src/preload/index.js` (expone files, changes, terminal, agent, **audio, free, app** IPC)
-- `src/renderer/index.html` (rutas assets, 4 paneles tab, sin botones ventana HTML, **+ Nuevo chat**, **cb-autofree, cb-consumption (círculo SVG de tokens)**)
-- `src/renderer/styles.css` (correcciones visuales + CSS paneles tab, **sb-footer-brand oculto cuando colapsado, new-session con text-overflow: ellipsis, autofree-pill, consumption-wrap**)
-- `src/renderer/app.js` (**eliminada delegación de clics duplicada en messagesEl**, limpieza de imports y funciones no usadas, update checker GitHub y7est)
-- `src/renderer/chat.js` (agente Ask/Plan/Code, tarjetas UI, confirm Manual, sendMessage envía modelProfileId, **integración Auto Free: useFree/tierPreference, updateAutoFreeUI, updateConsumption, contador de tokens de sesión**)
-- `src/renderer/tabs.js` (nuevo: Files, Changes, Terminal, Browser)
+- `src/main/freeRouter.js` (nuevo: Auto Free Router, descubrimiento OpenRouter, clasificación T1/T2/T3 **por nombre real del modelo**, coolDown con Retry-After, selección T1→T2→T3, recuperación automática a T1)
+- `src/preload/index.js` (expone files, changes, terminal, agent, audio, free, app IPC; **añadido session.rename y session.export**)
+- `src/renderer/index.html` (rutas assets, 4 paneles tab, sin botones ventana HTML, **+ Nuevo chat**, **cb-autofree, cb-consumption (círculo SVG de tokens)**, menú ⋮ por sesión, diálogos renombrar/eliminar)
+- `src/renderer/styles.css` (correcciones visuales + CSS paneles tab, **sb-footer-brand oculto cuando colapsado, new-session con text-overflow: ellipsis, autofree-pill, consumption-wrap, session-menu-panel**)
+- `src/renderer/app.js` (**eliminada delegación de clics duplicada en messagesEl**, limpieza de imports y funciones no usadas, update checker GitHub, **menú ⋮ sesión: renombrar/exportar/copiar/eliminar, auto-título**)
+- `src/renderer/chat.js` (agente Ask/Plan/Code, tarjetas UI, confirm Manual, sendMessage envía modelProfileId, **integración Auto Free: useFree/tierPreference, updateAutoFreeUI, updateConsumption, contador de tokens de sesión, exportar MD, copiar portapapeles**)
+- `src/renderer/tabs.js` (nuevo: Files, Changes, Terminal con spawn/kill por identificador único, Browser)
 - `src/renderer/models.js` (detectModels/testConnection envían modelProfileId, editModel preserva clave existente si se deja vacío, renderProfiles muestra [clave guardada])
-- `src/renderer/markdown.js` (sin cambios)
+- `src/renderer/markdown.js` (**reescrito: sanitización XSS estricta — escape & < > " ', enlaces solo http/https con rel="noopener noreferrer", rechazo javascript:/data:/file:/vbscript:**)
+- `tests/router_and_chats.test.js` (nuevo: 48 pruebas headless — freeRouter clasificación T1/T2/T3, descenso T1→T2→T3, recuperación cooldown, límites de reintento, clasificación por nombre real, XSS markdown, verificación estática ogApi)

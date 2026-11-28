@@ -689,11 +689,132 @@ input, textarea {
 .tool-confirm-card .msg-content { background: var(--sb-accent-tint); border: var(--border-width) solid rgba(79,60,201,0.25); }
 .tool-confirm-card .tool-actions { display: flex; gap: 8px; margin-top: 10px; }
 
+/* ---------- Barra de pestañas superior (tipo Kilo) ---------- */
+.topbar-tabs {
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  padding-right: 8px;
+  scrollbar-width: thin;
+}
+.topbar-tabs::-webkit-scrollbar { height: 6px; }
+.topbar-tabs::-webkit-scrollbar-thumb { background: #c4c4cc; border-radius: 3px; }
+
+.tab {
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  border-bottom: 2px solid transparent;
+  border-top: 2px solid transparent;
+  transition: color var(--transition), border-color var(--transition), background var(--transition);
+  white-space: nowrap;
+}
+.tab:hover { color: var(--text); }
+.tab.active { color: var(--sb-accent); border-bottom-color: var(--sb-accent); }
+
+.tab-close {
+  width: 20px; height: 20px;
+  border-radius: 50%;
+  border: var(--border-width) solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid; place-items: center;
+  margin-left: 4px;
+  flex-shrink: 0;
+}
+.tab-close:hover { background: var(--error); color: #fff; border-color: var(--error); }
+
+.tab-new {
+  width: 32px; height: 32px;
+  border-radius: var(--radius-sm);
+  display: grid; place-items: center;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: var(--border-width) solid var(--border);
+  margin-left: 6px;
+  flex-shrink: 0;
+}
+.tab-new:hover { background: var(--sidebar-hover); color: var(--text); border-color: var(--border-hover); }
+
+/* ---------- Paneles de pestañas ---------- */
+.tab-panels {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.tab-panel {
+  display: none;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  flex-direction: column;
+}
+.tab-panel.active { display: flex; }
+
+/* ---------- Sesión con menú ---------- */
+.session-item {
+  position: relative;
+}
+.session-menu {
+  width: 24px; height: 24px;
+  border-radius: 4px;
+  display: grid; place-items: center;
+  font-size: 14px;
+  color: var(--text-muted);
+  opacity: 0;
+  flex-shrink: 0;
+}
+.session-item:hover .session-menu { opacity: 1; }
+.session-menu:hover { background: var(--sidebar-hover); color: var(--text); }
+
+.session-menu-panel { z-index: 200; }
+
+/* ---------- Auto Free tier ---------- */
+.autofree-tier {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-left: 6px;
+  white-space: nowrap;
+}
+
+/* ---------- Diálogos ---------- */
+.form-row label {
+  width: 110px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.form-row input[type="text"] {
+  flex: 1;
+  min-width: 200px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: var(--border-width) solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+
+/* ---------- Botón peligro ---------- */
+.btn.danger { color: var(--error); border-color: var(--error); background: transparent; }
+.btn.danger:hover { background: var(--error); color: #fff; }
+
+/* ---------- Webview ---------- */
+webview { width: 100%; height: 100%; }
+
 /* ---------- Scrollbar ---------- */
 ::-webkit-scrollbar { width: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: #c4c4cc; border-radius: 6px; }
-:root.dark ::-webkit-scrollbar-thumb { background: #363646; }
 ::-webkit-scrollbar-thumb:hover { background: #b0b0bb; }
 
 /* ---------- Tab panels ---------- */
