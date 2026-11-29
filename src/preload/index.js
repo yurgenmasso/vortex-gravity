@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld("ogApi", {
   },
   models: {
     list: (opts) => ipcRenderer.invoke("models:list", opts),
+    catalog: () => ipcRenderer.invoke("models:catalog"),
     test: (opts) => ipcRenderer.invoke("models:test", opts),
   },
   chat: {
@@ -34,6 +35,9 @@ contextBridge.exposeInMainWorld("ogApi", {
     delete: (id) => ipcRenderer.invoke("session:delete", id),
     rename: (opts) => ipcRenderer.invoke("session:rename", opts),
     export: (opts) => ipcRenderer.invoke("session:export", opts),
+  },
+  chats: {
+    create: (payload) => ipcRenderer.invoke("chats:create", payload),
   },
   workspace: {
     open: () => ipcRenderer.invoke("workspace:open"),

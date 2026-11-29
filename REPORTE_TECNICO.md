@@ -45,7 +45,54 @@ vortex-open-gravity/
 - **Blindaje:** CSP (`default-src 'self'`, `script-src 'self'` sin `unsafe-inline`/`unsafe-eval`), sanitización XSS intacta en markdown.js, `redirect: 'error'` + `isAllowedHost` anti-SSRF en streaming, `execFileSync` con `timeout`/`maxBuffer` y `--` aislado en git diff (anti-CWE-88), `contextIsolation: true`/`nodeIntegration: false`, `<webview>` aislado.
 - **Pruebas:** 73/73 PASS (incluye integridad ES modules, integridad DOM index.html↔renderer, seguridad loopback/SSRF/git-inyección, paridad estática ogApi).
 
-## 1. Correcciones visuales (prioridad) — realizadas
+## v1.4.1 — PASO A7 + PASO A8 CONSOLIDADO (2026-11-29)
+
+- **Paridad visual Kilo:** cabecera de Configuración en bloque flex vertical limpio (`display: flex; flex-direction: column; gap: 8px; padding: 16px 14px 10px`) con botón `← Volver a la app` en una sola línea (`white-space: nowrap`) y cero solapamiento con el título `Configuración`; menú flotante `+` de 6 vistas con `position: fixed`, `z-index: 1000` y cálculo con `getBoundingClientRect()` del botón `+`.
+- **Selector de modelos 2 columnas:** hitbox completo del botón de modelos (`pointer-events: none` en `<span>`/`<svg>` hijos), etiqueta limpia sin duplicados ni `Tundefined` (`Auto Free`, `Auto Frontier`, etc.), función `normalizeTierLabel` con validación `["T1", "T2", "T3", "Local"]`.
+- **Permisos Auto/Manual:** botón `[Auto ▾]` / `[Manual ▾]` con popover que abre hacia arriba (`bottom: calc(100% + 8px); right: 0; z-index: 70`) con opciones `Auto` (ejecución automática confinada al workspace activo, bloqueando rutas fuera del workspace y operaciones destructivas) y `Manual` (diálogo de aprobación `Permitir`/`Rechazar` con comando/ruta exacta). `approvalMode` validado estrictamente contra `["auto", "manual"]`, persistido en configuración, sincronizado con `AI → Comportamiento del Agente` en `settings.js`, etiqueta del botón actualizada (`Auto ▾` / `Manual ▾`), cierre con `Escape`, clic fuera o al elegir opción.
+- **Normalización de proyectos/chats:** `normalizeWorkspaceKey(p)` (en `src/main/index.js` y `src/renderer/app.js`) que normaliza rutas de Windows de forma determinista (`path.resolve`, barras unificadas sin barra final redundante, `.toLowerCase()` en Windows); `chats:create` acepta `{ title, workspacePath }` y guarda `workspacePath` normalizado en el chat en disco; agrupación por proyecto en `renderSidebar()` compara con `normalizeWorkspaceKey`; tarjeta `"Sin proyecto"` oculta cuando no tiene conversaciones huérfanas; carpetas nuevas del `+` superior se acumulan sin duplicar rutas equivalentes.
+- **Fila de conversación en sidebar:** título con 100% de ancho disponible (`display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: #111827`) que nunca se corta en `Nu...`; fecha compacta debajo en sublínea discreta (`font-size: 10.5px; color: #9CA3AF`, formato `dd/mm · hh:mm` o `hh:mm` si es hoy) y botón `⋮` alineado a la derecha sin invadir el texto del título.
+- **Logo oficial de VORTEX Gravity:** eliminado `<img src="../../assets/vortex-mark.png">` roto en la cabecera izquierda del sidebar; cargado `./assets/vortex-gravity-logo.jpg` con `object-fit: contain`, fondo blanco limpio (`#FFFFFF`), `height: 34px; max-width: 185px` (sin duplicar texto amontonado encima, dejando solo subtítulo discreto `Grupo Vórtice`); CSP `img-src 'self'` permite la imagen local sin bloqueos.
+- **Pie del sidebar con engranaje limpio:** sidebar con `display: flex; flex-direction: column; height: 100%`, lista de proyectos con `flex: 1; min-height: 0; overflow-y: auto` y pie anclado abajo (`margin-top: auto; border-top: 1px solid #E5E7EB`); ícono de engranaje estándar limpio y simétrico (`width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"` con círculo central `cx="12" cy="12" r="3"` + contorno de 8 dientes).
+- **Anti-traversal reforzado:** vector de escape profundo `src\..\..\..\windows\win.ini` confirmado rechazado por `resolveSafe` en `tests/stress_autofree.test.js`; cobertura total de rutas absolutas, UNC, bytes nulos, `~/../../etc/passwd` y variantes Windows/Linux.
+- **Pruebas automatizadas:** **155 pruebas totales** (`router_and_chats.test.js` 106/106 PASS + `stress_autofree.test.js` 49/49 PASS, 0 fallos), incluyendo normalización de rutas Windows, validación estricta de `approvalMode` (`"auto"` / `"manual"` únicamente), etiqueta de botón `Auto Free` sin `"undefined"` ni duplicación, presencia de las 6 vistas en el menú `+` y existencia física del archivo `src/renderer/assets/vortex-gravity-logo.jpg`.
+- **Validación obligatoria:** `node --check` sobre todos los JS modificados (OK); arranque limpio de Electron con 0 errores en `stderr` (renderer + preload); `package.json` `"version": "1.4.1"`; `"src/renderer/assets/**/*"` incluido en `build.files`; `"!tests/**"` excluido del empaquetado final; CSP sin `unsafe-inline`/`unsafe-eval`, `contextIsolation: true`, `nodeIntegration: false`, `<webview>` aislado, cifrado de llaves con `safeStorage`, `document.createElement` + `textContent` (sin `innerHTML` con datos externos).
+
+## Cómo arrancar
+
+Requisitos: Node.js + Python (solo para regenerar branding).
+
+```powershell
+cd C:\Users\USER\Desktop\vortex-open-gravity
+npm install
+npm start          # o npm run dev
+```
+
+Empaquetar instalador `.exe` (Windows, icono `assets/icon.ico`):
+```powershell
+npm run dist       # NSIS -> VORTEX-Gravity-Setup-1.4.1.exe
+npm run pack       # directorio sin empaquetar
+```
+
+Si la descarga del binario de Electron se interrumpe:
+```powershell
+node node_modules/electron/install.js
+```
+
+## Archivos modificados/creados en esta sesión
+
+- `package.json` (versión 1.4.1, `src/renderer/assets/**/*` incluido en `build.files`, `!tests/**` excluido)
+- `REPORTE_TECNICO.md` (sección v1.4.1)
+- `src/main/index.js` (`normalizeWorkspaceKey`, `session:save` normaliza `workspace`, nuevo IPC `chats:create`, validación `approvalMode` en `config:set`)
+- `src/preload/index.js` (expone `ogApi.chats.create`)
+- `src/renderer/app.js` (`normalizeWorkspaceKey`, `sessionBelongsToWorkspace`, agrupación sidebar con normalización, botón `+` del proyecto usa `ogApi.chats.create` con `workspacePath`, `renderSessionItem` reestructurado con `.s-body` y fecha compacta, `formatCompactTime`, boot sin sobrescribir `sb-logo`)
+- `src/renderer/index.html` (sidebar header con logo oficial `./assets/vortex-gravity-logo.jpg`, engranaje SVG `stroke-width="1.8"`)
+- `src/renderer/styles.css` (`.sb-logo-img` con `height:34px; max-width:185px; object-fit:contain; background:#FFFFFF`, sesión fila 2 líneas, `.session-menu` anclado derecho, `.sidebar-section flex:1 min-height:0`, `.sidebar-foot margin-top:auto`, cabecera Configuración vertical)
+- `src/renderer/assets/vortex-gravity-logo.jpg` (nuevo: logo oficial VORTEX Gravity, 1.16 MB)
+- `tests/router_and_chats.test.js` (11 pruebas nuevas PASO A7: botón Auto Free sin Tundefined, aprobación approvalMode, menú + 6 vistas)
+- `tests/stress_autofree.test.js` (vector traversal profundo `src\..\..\..\windows\win.ini`)
+
+## 1. Correcciones visuales (prioridad) — realizada
 
 - **Branding regenerado:** `make_branding.py` usa umbral `max(R,G,B) < 35` → alfa 0 (elimina artefactos JPG), suavizado de bordes. `vortex-mark.png` recorta solo la **mitad izquierda** (espiral, sin texto "VORTEX"), bounding box centrada en lienzo cuadrado. `icon.ico` multiresolución desde `vortex-mark.png`.
 - **Rutas de imagen corregidas:** `../../assets/vortex-logo.png` (bienvenida) y `../../assets/vortex-mark.png` (sidebar) desde `src/renderer/`.

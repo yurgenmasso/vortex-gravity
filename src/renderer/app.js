@@ -39,6 +39,16 @@ let pendingDeleteId = null;
 let sessionMenuEl = null;
 let searchQuery = "";
 
+function normalizeWorkspaceKey(p) {
+  if (!p) return null;
+  let normalized = String(p);
+  normalized = normalized.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (typeof navigator !== "undefined" && navigator.platform && /^Win/i.test(navigator.platform)) {
+    normalized = normalized.toLowerCase();
+  }
+  return normalized || null;
+}
+
 window._refreshSessions = renderSidebar;
 
 // Captura global de errores del renderer (no imprime secretos ni contenido de mensajes)
@@ -109,13 +119,8 @@ async function boot() {
 
   ;(async () => {
     try {
-      const [markUrl, logoUrl] = await Promise.all([
-        ogApi.asset.getUrl("vortex-mark.png"),
-        ogApi.asset.getUrl("vortex-logo.png"),
-      ]);
-      const m = $("sb-mark");
+      const logoUrl = await ogApi.asset.getUrl("vortex-logo.png");
       const l = $("wl-logo");
-      if (m) m.src = markUrl;
       if (l) l.src = logoUrl;
     } catch (_) { /* rutas relativas por defecto */ }
   })();
@@ -151,7 +156,7 @@ function matchesQuery(text) {
 }
 
 function sessionBelongsToWorkspace(session, wsPath) {
-  return (session.workspace || null) === (wsPath || null);
+  return normalizeWorkspaceKey(session.workspace) === normalizeWorkspaceKey(wsPath);
 }
 
 function renderSidebar() {
@@ -174,7 +179,7 @@ function renderSidebar() {
   for (const s of sessions) {
     const ws = s.workspace || null;
     if (!matchesQuery(s.title)) continue;
-    if (ws && visibleWorkspaces.some((w) => w.path === ws)) {
+    if (ws && visibleWorkspaces.some((w) => normalizeWorkspaceKey(w.path) === normalizeWorkspaceKey(ws))) {
       if (!byWs.has(ws)) byWs.set(ws, []);
       byWs.get(ws).push(s);
     } else {
@@ -206,9 +211,16 @@ function renderSidebar() {
     btnAdd.type = "button";
     btnAdd.title = "Nueva conversación en este proyecto";
     btnAdd.textContent = "+";
-    btnAdd.addEventListener("click", (e) => {
+    btnAdd.addEventListener("click", async (e) => {
       e.stopPropagation();
-      createNewChat(w.path);
+      activeWorkspace = w.path;
+      await ogApi.workspace.setActive({ path: w.path });
+      setActiveWorkspace(w.path);
+      await ogApi.chats.create({ title: "Nuevo chat", workspacePath: w.path });
+      await loadWorkspaces();
+      await loadSessions();
+      renderSidebar();
+      switchToTab("agent");
     });
     head.appendChild(btnAdd);
 
@@ -296,15 +308,20 @@ function renderSessionItem(s, wsPath) {
   dot.className = "s-dot";
   item.appendChild(dot);
 
+  const body = document.createElement("div");
+  body.className = "s-body";
+
   const title = document.createElement("div");
   title.className = "s-title";
   title.textContent = escText(s.title || "Sin título");
-  item.appendChild(title);
+  body.appendChild(title);
 
   const time = document.createElement("div");
   time.className = "s-time";
-  time.textContent = new Date(s.updatedAt || 0).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
-  item.appendChild(time);
+  time.textContent = formatCompactTime(s.updatedAt || 0);
+  body.appendChild(time);
+
+  item.appendChild(body);
 
   const menu = document.createElement("button");
   menu.className = "session-menu";
@@ -332,6 +349,19 @@ function renderSessionItem(s, wsPath) {
     });
 
   return item;
+}
+
+function formatCompactTime(ts) {
+  const d = new Date(ts || 0);
+  if (!d || Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const isToday = d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  if (isToday) return `${hh}:${mm}`;
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mo = String(d.getMonth() + 1).padStart(2, "0");
+  return `${dd}/${mo} · ${hh}:${mm}`;
 }
 
 async function createNewChat(workspacePath) {

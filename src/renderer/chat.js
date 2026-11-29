@@ -7,25 +7,21 @@ const welcomeEl = $("welcome");
 const messagesWrap = $("messages-wrap");
 const composerInput = $("composer-input");
 const sendBtn = $("cb-send");
-const modelLabel = $("cb-model-label");
 const modeSelect = $("cb-mode");
-const modelSelect = $("cb-mode");
 const modeLabelEl = $("cb-mode-label");
 const attachBtn = $("cb-attach");
-const micBtn = $("cb-mic");
 const filePicker = $("file-picker");
 const attachmentsEl = $("attachments");
 const tbTitle = $("tb-title");
 const autoFreeBtn = $("cb-autofree");
 const autoFreeTier = $("cb-autofree-tier");
-const consumptionFill = document.querySelector(".consumption-fill");
-const consumptionText = $("cb-consumption-text");
-const autoSelect = $("cb-auto");
-const sbBranch = $("sb-branch");
+const sbContextRing = $("sb-context-ring");
+const sbCost = $("sb-cost");
 const sbTokensIn = $("sb-tokens-in");
 const sbTokensOut = $("sb-tokens-out");
-const sbCost = $("sb-cost");
 const sbRouter = $("sb-router-status");
+const cbAutoBtn = $("cb-auto");
+const cbAutoLabel = $("cb-auto-label");
 
 let state = {
   ogApi: null,
@@ -40,15 +36,18 @@ let state = {
   workspace: null,
   agentPendingId: null,
   attachments: [],
-  micRecording: false,
-  mediaRecorder: null,
-  micChunks: [],
   autoFree: null,
-  autoFreeTierName: null,
+  autoFreeTier: "T1",
+  autoFreeModelName: null,
+  autoFreeProvider: null,
   sessionTokens: 0,
   sessionTokensOut: 0,
   SESSION_TOKEN_LIMIT: 50000,
   routerStatus: "Sin llave gratuita",
+  contextPct: 0,
+  modelsCatalog: [],
+  favModels: new Set(),
+  approvalMode: "auto",
 };
 
 /* ============ Init ============ */
@@ -68,51 +67,58 @@ export function initChat(ogApi) {
   });
   composerInput.addEventListener("input", () => autoResize(composerInput));
 
-  // Modo: selector [Code ▾] (Code, Architect, Ask, Debug)
+  // Modo: popover hacia arriba (Code, Plan, Ask, Debug)
   modeSelect.addEventListener("click", (e) => {
-    if (e.target.id === "cb-mode-btn") renderModeDropdown();
+    if (e.target.id === "cb-mode-btn") renderModePopover();
   });
   modeSelect.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeDropdown();
+    if (e.key === "Escape") closePopover();
   });
 
-  // Auto Free: activo por defecto al iniciar (T1), abre menú de niveles
+  // Auto Free: popover de modelos hacia arriba (2 columnas)
   autoFreeBtn.addEventListener("click", async () => {
-    renderAutoFreeDropdown();
+    await renderModelPopover();
   });
+  autoFreeBtn.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closePopover();
+  });
+
+  // Permisos: popover hacia arriba (Auto / Manual)
+  cbAutoBtn.addEventListener("click", () => renderPermissionsPopover());
+  cbAutoBtn.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closePopover();
+  });
+
   ;(async () => {
     try {
       const sel = await state.ogApi.free.select({ tierPreference: 1 });
       if (sel.ok) {
-        state.autoFree = { tier: sel.tier, modelId: sel.model.id };
-        state.autoFreeTierName = sel.model.name;
+        state.autoFree = { tier: sel.tier, modelId: sel.model.id, provider: sel.model.provider };
+        state.autoFreeTier = `T${sel.tier}`;
+        state.autoFreeModelName = sel.model.name;
+        state.autoFreeProvider = sel.model.provider;
       } else {
         state.autoFree = null;
-        state.autoFreeTierName = null;
+        state.autoFreeTier = "T1";
+        state.autoFreeModelName = null;
+        state.autoFreeProvider = null;
         showNoFreeProviderNotice();
       }
     } catch (_) {
       state.autoFree = null;
-      state.autoFreeTierName = null;
+      state.autoFreeTier = "T1";
+      state.autoFreeModelName = null;
+      state.autoFreeProvider = null;
       showNoFreeProviderNotice();
     }
     updateAutoFreeUI();
     updateStatusBar();
   })();
 
-  // Selector de modelos
-  modelSelect.addEventListener("click", (e) => {
-    if (e.target.id === "cb-model-config") return openSettings();
-    renderModelDropdown();
-  });
-  modelSelect.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeDropdown();
-  });
-  window.addEventListener("click", (e) => {
-    if (!modelSelect.contains(e.target)) closeDropdown();
-  });
+  // Selector de modelos (configurar) - abre settings
+  modeSelect.addEventListener("dblclick", () => openSettings());
 
-  // Barra de estado: actualizar router/rama/tokens periódicamente
+  // Barra de estado: actualizar router/rama/tokens/anillo periódicamente
   setInterval(updateStatusBar, 4000);
 
   // Adjuntar archivos
@@ -123,8 +129,13 @@ export function initChat(ogApi) {
     filePicker.value = "";
   });
 
-  // Micrófono / dictado por voz
-  micBtn.addEventListener("click", () => toggleMic());
+  // Cerrar popovers con clic fuera
+  window.addEventListener("click", (e) => {
+    const modePop = document.getElementById("popover-mode");
+    const modelPop = document.getElementById("popover-model");
+    if (modePop && !modePop.contains(e.target) && !modeSelect.contains(e.target)) modePop.remove();
+    if (modelPop && !modelPop.contains(e.target) && !autoFreeBtn.contains(e.target)) modelPop.remove();
+  });
 
   // ---------- Streaming estándar ----------
   ogApi.chat.onChunk((id, chunk) => {
@@ -254,79 +265,12 @@ function renderAttachments() {
     } else {
       thumb = `<span style="width:24px;height:24px;display:grid;place-items:center;border-radius:4px;background:var(--surface-hover);color:var(--text-muted);"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg></span>`;
     }
-    chip.innerHTML = `${thumb}<span class="chip-name" title="${esc(a.name)}">${esc(a.name)}</span><button class="chip-remove" data-idx="${i}">×</button>`;
+    chip.innerHTML = `${thumb}<span class="chip-name"></span><button class="chip-remove" data-idx="${i}">×</button>`;
+    const nameSpan = chip.querySelector(".chip-name");
+    nameSpan.textContent = a.name;
+    nameSpan.title = a.name;
     attachmentsEl.appendChild(chip);
   });
-}
-
-/* ============ Micrófono ============ */
-async function toggleMic() {
-  if (state.micRecording) {
-    stopMic();
-    return;
-  }
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const rec = new MediaRecorder(stream);
-    state.mediaRecorder = rec;
-    state.micChunks = [];
-    state.micRecording = true;
-    micBtn.classList.add("rec");
-    micBtn.title = "Detener grabación";
-
-    rec.ondataavailable = (e) => { if (e.data.size) state.micChunks.push(e.data); };
-    rec.onstop = async () => {
-      stream.getTracks().forEach((t) => t.stop());
-      state.mediaRecorder = null;
-      state.micRecording = false;
-      micBtn.classList.remove("rec");
-      micBtn.title = "Dictado por voz";
-
-      const blob = new Blob(state.micChunks, { type: "audio/webm" });
-      const arrayBuffer = await blob.arrayBuffer();
-      const base64 = arrayBufferToBase64(arrayBuffer);
-
-      try {
-        const res = await state.ogApi.audio.transcribe({ audioBase64: base64, mimeType: blob.type });
-        if (res.ok && res.text) {
-          composerInput.value = (composerInput.value ? composerInput.value + " " : "") + res.text;
-          autoResize(composerInput);
-        } else {
-          showToast(res.error || "No se pudo transcribir el audio");
-        }
-      } catch (err) {
-        showToast("Error de transcripción: " + esc(err.message));
-      }
-    };
-    rec.onerror = () => {
-      stopMic();
-      showToast("Error al acceder al micrófono");
-    };
-    rec.start(200);
-  } catch (err) {
-    showToast("No se pudo iniciar el micrófono: " + esc(err.message));
-  }
-}
-
-function stopMic() {
-  if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") {
-    state.mediaRecorder.stop();
-  }
-  state.micRecording = false;
-  micBtn.classList.remove("rec");
-  micBtn.title = "Dictado por voz";
-  if (state.mediaRecorder) {
-    try { state.mediaRecorder.stream?.getTracks?.().forEach((t) => t.stop()); } catch (_) {}
-    state.mediaRecorder = null;
-  }
-}
-
-function arrayBufferToBase64(buf) {
-  let binary = "";
-  const bytes = new Uint8Array(buf);
-  const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) binary += String.fromCharCode(bytes[i]);
-  return window.btoa(binary);
 }
 
 /* ============ Envío de mensaje ============ */
@@ -621,12 +565,12 @@ export function setConfig(cfg) {
   state.models = cfg.models || [];
   state.activeModelId = cfg.activeModelId || null;
   state.activeModel = state.models.find((m) => m.id === state.activeModelId) || null;
+  state.approvalMode = (cfg && cfg.settings && cfg.settings.approvalMode === "manual") ? "manual" : "auto";
   updateModelLabel();
+  updateAutoButtonLabel();
 }
 
 function updateModelLabel() {
-  const name = state.activeModel ? state.activeModel.name : "Modelo";
-  if (modelLabel) modelLabel.textContent = name;
   updateModePill();
 }
 
@@ -635,39 +579,333 @@ function updateModePill() {
   if (modeSelect) modeSelect.className = "mode-select";
 }
 
-function renderModeDropdown() {
-  closeDropdown();
-  const list = document.createElement("div");
-  list.className = "model-list";
-  const modes = ["Code", "Architect", "Ask", "Debug"];
+function closePopover() {
+  const p1 = document.getElementById("popover-mode");
+  if (p1) p1.remove();
+  const p2 = document.getElementById("popover-model");
+  if (p2) p2.remove();
+}
+
+/* ---------- Helpers: tier, precio, formateo ---------- */
+function tierLabel(tier, provider) {
+  if (provider === "ollama") return "Local";
+  const t = Number(tier);
+  if (!Number.isFinite(t) || t < 1 || t > 3) return "T1";
+  return `T${t}`;
+}
+
+function priceBadge(prompt, completion) {
+  const p = Number(prompt || 0);
+  const c = Number(completion || 0);
+  const combined = p + c;
+  if (combined === 0) return { label: "Free", cls: "popover-model-badge-free" };
+  if (combined < 1.0) return { label: "$", cls: "popover-model-badge-dollar" };
+  if (combined < 6.0) return { label: "$$", cls: "popover-model-badge-dollar2" };
+  if (combined < 20.0) return { label: "$$$", cls: "popover-model-badge-dollar3" };
+  return { label: "$$$+", cls: "popover-model-badge-dollar3p" };
+}
+
+function formatCompact(n) {
+  const num = Number(n || 0);
+  if (num >= 1000000) return (num / 1000000).toFixed(1) + "M";
+  if (num >= 1000) return (num / 1000).toFixed(1) + "K";
+  return String(Math.floor(num));
+}
+
+function clampPct(pct) {
+  const v = Number(pct);
+  if (!Number.isFinite(v)) return 0;
+  return Math.min(Math.max(v, 0), 100);
+}
+
+/* ---------- Popover de modos (hacia arriba) ---------- */
+function renderModePopover() {
+  closePopover();
+  const pop = document.createElement("div");
+  pop.id = "popover-mode";
+  pop.className = "popover-mode";
+
+  const head = document.createElement("div");
+  head.className = "popover-mode-head";
+  head.textContent = "Modo de conversación";
+  pop.appendChild(head);
+
+  const modes = [
+    { key: "Code", label: "Code", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 3L9 3 6 6l-3 3 5 5L4 21l5-5L19 12z"/></svg>', color: "#111827" },
+    { key: "Plan", label: "Plan", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>', color: "#F97316" },
+    { key: "Ask", label: "Ask", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a2.82 2.82 0 0 0 0-4L15.46 3a2.82 2.82 0 0 0-4 0L3 11.26a2.82 2.82 0 0 0 0 4l1.72 1.73"/><circle cx="11" cy="16" r="1"/></svg>', color: "#22C55E" },
+    { key: "Debug", label: "Debug", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><path d="M12 1a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/><path d="M19 10v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/></svg>', color: "#EF4444" },
+  ];
+
   for (const m of modes) {
     const item = document.createElement("div");
-    item.className = "model-item";
-    item.style.cssText = "padding:8px 10px;border-bottom:1px solid var(--border);font-size:12px;cursor:pointer;";
-    item.textContent = m;
-    if (state.mode === m) item.style.fontWeight = "700";
+    item.className = "popover-mode-item" + (state.mode === m.key ? " active" : "");
+    const ic = document.createElement("div");
+    ic.className = "popover-mode-icon";
+    ic.innerHTML = m.icon;
+    ic.firstChild?.setAttribute("stroke", m.color);
+    item.appendChild(ic);
+    const lb = document.createElement("span");
+    lb.textContent = m.label;
+    item.appendChild(lb);
+    if (state.mode === m.key) {
+      const ck = document.createElement("span");
+      ck.className = "popover-mode-check";
+      ck.textContent = "✓";
+      item.appendChild(ck);
+    }
     item.addEventListener("click", () => {
-      state.mode = m;
+      state.mode = m.key;
       updateModePill();
-      closeDropdown();
+      closePopover();
     });
-    list.appendChild(item);
+    pop.appendChild(item);
   }
-  modeSelect.appendChild(list);
+
+  modeSelect.appendChild(pop);
+}
+
+/* ---------- Popover de modelos 2 columnas (hacia arriba) ---------- */
+async function renderModelPopover() {
+  closePopover();
+
+  // Cargar catálogo si no está cargado
+  if (state.modelsCatalog.length === 0) {
+    try {
+      const res = await state.ogApi.models.catalog();
+      if (res.ok && res.models) {
+        state.modelsCatalog = res.models;
+      }
+    } catch (_) { state.modelsCatalog = []; }
+  }
+
+  const pop = document.createElement("div");
+  pop.id = "popover-model";
+  pop.className = "popover-model";
+
+  // Cabecera: buscador + filtro precio
+  const head = document.createElement("div");
+  head.className = "popover-model-head";
+  const search = document.createElement("input");
+  search.type = "text";
+  search.className = "popover-model-search";
+  search.placeholder = "Buscar modelos...";
+  head.appendChild(search);
+  const priceSel = document.createElement("select");
+  priceSel.className = "popover-model-price";
+  const optAll = document.createElement("option"); optAll.value = "all"; optAll.textContent = "Todos";
+  const optFree = document.createElement("option"); optFree.value = "free"; optFree.textContent = "Free";
+  const opt1 = document.createElement("option"); opt1.value = "$"; opt1.textContent = "$";
+  const opt2 = document.createElement("option"); opt2.value = "$$"; opt2.textContent = "$$";
+  const opt3 = document.createElement("option"); opt3.value = "$$$"; opt3.textContent = "$$$";
+  priceSel.appendChild(optAll); priceSel.appendChild(optFree); priceSel.appendChild(opt1); priceSel.appendChild(opt2); priceSel.appendChild(opt3);
+  head.appendChild(priceSel);
+  pop.appendChild(head);
+
+  // Cuerpo: rail + columnas
+  const body = document.createElement("div");
+  body.className = "popover-model-body";
+
+  // Rail izquierdo
+  const rail = document.createElement("div");
+  rail.className = "popover-model-rail";
+  const railItems = [
+    { key: "fav", icon: "★", label: "Favoritos" },
+    { key: "auto", icon: "A", label: "Auto / Todos" },
+    { key: "openrouter", icon: "O", label: "OpenRouter" },
+    { key: "groqgemini", icon: "G", label: "Groq / Gemini" },
+    { key: "local", icon: "L", label: "Local" },
+  ];
+  let selectedRail = "auto";
+  for (const ri of railItems) {
+    const btn = document.createElement("div");
+    btn.className = "popover-model-rail-item" + (selectedRail === ri.key ? " active" : "");
+    btn.textContent = ri.icon;
+    btn.title = ri.label;
+    btn.addEventListener("click", () => {
+      selectedRail = ri.key;
+      rail.querySelectorAll(".popover-model-rail-item").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderCols(cols, search.value, priceSel.value);
+    });
+    rail.appendChild(btn);
+  }
+  body.appendChild(rail);
+
+  // Columnas derecha
+  const cols = document.createElement("div");
+  cols.className = "popover-model-cols";
+  body.appendChild(cols);
+  pop.appendChild(body);
+
+  function renderCols(container, query, priceFilter) {
+    container.innerHTML = "";
+    const items = state.modelsCatalog.filter((m) => {
+      const name = String(m.name || m.id || "").toLowerCase();
+      const q = String(query || "").toLowerCase();
+      if (q && !name.includes(q)) return false;
+      const badge = priceBadge(m.pricing?.prompt, m.pricing?.completion);
+      if (priceFilter === "free" && badge.label !== "Free") return false;
+      if (priceFilter === "$" && badge.label !== "$") return false;
+      if (priceFilter === "$$" && badge.label !== "$$") return false;
+      if (priceFilter === "$$$" && badge.label !== "$$$") return false;
+      return true;
+    });
+
+    // Sección Auto models
+    const secAuto = document.createElement("div");
+    secAuto.className = "popover-model-section";
+    const secAutoTitle = document.createElement("div");
+    secAutoTitle.className = "popover-model-section-title";
+    secAutoTitle.textContent = "Auto models";
+    secAuto.appendChild(secAutoTitle);
+    const autoList = document.createElement("div");
+    autoList.className = "popover-model-list";
+    const autoModes = [
+      { key: "free", label: "Auto Free", sub: "Free", tier: "T1", badge: priceBadge(0, 0) },
+      { key: "efficient", label: "Auto Efficient", sub: "$", tier: "T2", badge: priceBadge(0.5, 0.5) },
+      { key: "balanced", label: "Auto Balanced", sub: "$$", tier: "T2", badge: priceBadge(2.0, 2.0) },
+      { key: "frontier", label: "Auto Frontier", sub: "$$$", tier: "T1", badge: priceBadge(15.0, 15.0) },
+      { key: "small", label: "Auto Small", sub: "$", tier: "T3", badge: priceBadge(0.2, 0.2) },
+    ];
+    for (const am of autoModes) {
+      const row = document.createElement("div");
+      row.className = "popover-model-row";
+      const name = document.createElement("span");
+      name.className = "popover-model-row-name";
+      name.textContent = am.label;
+      row.appendChild(name);
+      const sub = document.createElement("span");
+      sub.className = "popover-model-row-badge " + am.badge.cls;
+      sub.textContent = am.badge.label;
+      row.appendChild(sub);
+      const tier = document.createElement("span");
+      tier.className = "popover-model-row-badge";
+      tier.style.background = "#E5E7EB";
+      tier.style.color = "#111827";
+      tier.textContent = am.tier;
+      row.appendChild(tier);
+      const actions = document.createElement("div");
+      actions.className = "popover-model-row-actions";
+      const info = document.createElement("button");
+      info.className = "popover-model-btn-info";
+      info.textContent = "ⓘ";
+      info.title = "Detalle";
+      actions.appendChild(info);
+      const fav = document.createElement("button");
+      fav.className = "popover-model-btn-fav";
+      fav.textContent = state.favModels.has("auto:" + am.key) ? "★" : "☆";
+      fav.title = "Favorito";
+      fav.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (state.favModels.has("auto:" + am.key)) state.favModels.delete("auto:" + am.key);
+        else state.favModels.add("auto:" + am.key);
+        fav.textContent = state.favModels.has("auto:" + am.key) ? "★" : "☆";
+        fav.classList.toggle("active", state.favModels.has("auto:" + am.key));
+      });
+      actions.appendChild(fav);
+      row.appendChild(actions);
+      row.addEventListener("click", (e) => {
+        if (e.target.closest(".popover-model-btn-info") || e.target.closest(".popover-model-btn-fav")) return;
+        state.autoFree = { tier: Number(am.tier.replace("T", "") || 1), modelId: am.key, provider: "auto" };
+        state.autoFreeTier = am.tier;
+        state.autoFreeModelName = am.label;
+        state.autoFreeProvider = "auto";
+        updateAutoFreeUI();
+        closePopover();
+      });
+      autoList.appendChild(row);
+    }
+    secAuto.appendChild(autoList);
+    container.appendChild(secAuto);
+
+    // Sección Catálogo
+    const secCat = document.createElement("div");
+    secCat.className = "popover-model-section";
+    const secCatTitle = document.createElement("div");
+    secCatTitle.className = "popover-model-section-title";
+    secCatTitle.textContent = "Catálogo de modelos";
+    secCat.appendChild(secCatTitle);
+    const catList = document.createElement("div");
+    catList.className = "popover-model-list";
+    for (const m of items) {
+      const row = document.createElement("div");
+      row.className = "popover-model-row";
+      const badge = priceBadge(m.pricing?.prompt, m.pricing?.completion);
+      const name = document.createElement("span");
+      name.className = "popover-model-row-name";
+      name.textContent = m.name || m.id || "Desconocido";
+      row.appendChild(name);
+      const b = document.createElement("span");
+      b.className = "popover-model-row-badge " + badge.cls;
+      b.textContent = badge.label;
+      row.appendChild(b);
+      const tier = document.createElement("span");
+      tier.className = "popover-model-row-badge";
+      tier.style.background = "#E5E7EB";
+      tier.style.color = "#111827";
+      tier.textContent = tierLabel(m.tier, m.provider);
+      row.appendChild(tier);
+      const actions = document.createElement("div");
+      actions.className = "popover-model-row-actions";
+      const info = document.createElement("button");
+      info.className = "popover-model-btn-info";
+      info.textContent = "ⓘ";
+      info.title = "Detalle";
+      actions.appendChild(info);
+      const favKey = m.id || m.name;
+      const fav = document.createElement("button");
+      fav.className = "popover-model-btn-fav";
+      fav.textContent = state.favModels.has(favKey) ? "★" : "☆";
+      fav.title = "Favorito";
+      fav.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (state.favModels.has(favKey)) state.favModels.delete(favKey);
+        else state.favModels.add(favKey);
+        fav.textContent = state.favModels.has(favKey) ? "★" : "☆";
+        fav.classList.toggle("active", state.favModels.has(favKey));
+      });
+      actions.appendChild(fav);
+      row.appendChild(actions);
+      row.addEventListener("click", () => {
+        state.autoFree = { tier: Number(m.tier) || 2, modelId: m.id || m.name, provider: m.provider || "openrouter" };
+        state.autoFreeTier = tierLabel(m.tier, m.provider);
+        state.autoFreeModelName = m.name || m.id;
+        state.autoFreeProvider = m.provider || "openrouter";
+        updateAutoFreeUI();
+        closePopover();
+      });
+      catList.appendChild(row);
+    }
+    secCat.appendChild(catList);
+    container.appendChild(secCat);
+  }
+
+  renderCols(cols, "", "all");
+
+  autoFreeBtn.appendChild(pop);
+
+  search.addEventListener("input", () => renderCols(cols, search.value, priceSel.value));
+  priceSel.addEventListener("change", () => renderCols(cols, search.value, priceSel.value));
+
   window.addEventListener("click", function closeOnOutside(e) {
-    if (!list.contains(e.target) && e.target !== modeSelect) {
-      list.remove();
+    if (!pop.contains(e.target) && e.target !== autoFreeBtn) {
+      pop.remove();
       window.removeEventListener("click", closeOnOutside);
     }
   }, { once: true });
 }
 
 async function updateStatusBar() {
-  if (!sbBranch || !sbTokensIn || !sbTokensOut || !sbCost || !sbRouter) return;
+  if (!sbTokensIn || !sbTokensOut || !sbCost || !sbRouter || !sbContextRing) return;
   try {
     const res = await state.ogApi.changes.branch({ workspace: state.workspace });
-    sbBranch.textContent = (res && res.ok) ? (res.branch || "—") : "—";
-  } catch (_) { sbBranch.textContent = "—"; }
+    const sbBranch = document.getElementById("sb-branch");
+    if (sbBranch) sbBranch.textContent = (res && res.ok) ? (res.branch || "—") : "—";
+  } catch (_) {
+    const sbBranch = document.getElementById("sb-branch");
+    if (sbBranch) sbBranch.textContent = "—";
+  }
   try {
     const st = await state.ogApi.free.status({ tierPreference: 1 });
     const sel = st.selected;
@@ -680,9 +918,20 @@ async function updateStatusBar() {
     }
     sbRouter.textContent = text;
     sbCost.textContent = "$0.00";
-  } catch (_) { sbRouter.textContent = "Sin llave gratuita"; }
-  sbTokensIn.textContent = state.sessionTokens.toLocaleString();
-  sbTokensOut.textContent = state.sessionTokensOut.toLocaleString();
+  } catch (_) {
+    sbRouter.textContent = "Sin llave gratuita";
+    sbCost.textContent = "$0.00";
+  }
+  sbTokensIn.textContent = formatCompact(state.sessionTokens);
+  sbTokensOut.textContent = formatCompact(state.sessionTokensOut);
+
+  // Anillo de contexto: acotado [0,100]
+  const pct = clampPct(state.contextPct);
+  const circle = sbContextRing.querySelector(".status-ring-fill");
+  if (circle) {
+    const offset = 56 * (1 - pct / 100);
+    circle.style.strokeDashoffset = String(offset);
+  }
 }
 
 function showNoFreeProviderNotice() {
@@ -702,145 +951,105 @@ function showNoFreeProviderNotice() {
 function updateAutoFreeUI() {
   if (!state.autoFree) {
     autoFreeBtn.classList.remove("active");
-    autoFreeTier.textContent = "T1 · —";
-    autoFreeTier.style.color = "var(--text-muted)";
-  } else {
-    autoFreeBtn.classList.add("active");
-    autoFreeTier.textContent = `T${state.autoFree.tier} · ${state.autoFreeTierName || state.autoFree.modelId || ""}`;
-    autoFreeTier.style.color = "var(--sb-accent)";
+    autoFreeTier.textContent = "Auto Free";
+    autoFreeTier.style.color = "#6B7280";
+    autoFreeBtn.title = "Auto Free (desactivado)";
+    updateAutoButtonLabel();
+    updateStatusBar();
+    return;
   }
+  autoFreeBtn.classList.add("active");
+  const label = state.autoFreeModelName || state.autoFree.modelId || "Auto Free";
+  const tier = normalizeTierLabel(state.autoFreeTier || "T1", state.autoFreeProvider);
+  autoFreeTier.textContent = `${label} ${tier ? " · " + tier : ""}`;
+  autoFreeTier.style.color = "#4F3CC9";
+  autoFreeBtn.title = `${label} · $0.00`;
+  updateAutoButtonLabel();
+  updateStatusBar();
 }
 
-function renderAutoFreeDropdown() {
-  closeDropdown();
-  const list = document.createElement("div");
-  list.className = "model-list";
-  list.style.cssText = "width:260px;";
+function normalizeTierLabel(tier, provider) {
+  const valid = ["T1", "T2", "T3", "Local"];
+  if (provider === "ollama") return "Local";
+  if (valid.includes(String(tier))) return tier;
+  const t = Number(tier);
+  if (Number.isFinite(t) && t >= 1 && t <= 3) return `T${t}`;
+  return "T1";
+}
 
-  const header = document.createElement("div");
-  header.style.cssText = "padding:8px 10px;border-bottom:1px solid var(--border);font-size:11px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.6px;";
-  header.textContent = "Modelos gratuitos";
-  list.appendChild(header);
+function updateAutoButtonLabel() {
+  if (!cbAutoBtn || !cbAutoLabel) return;
+  cbAutoLabel.textContent = state.approvalMode === "manual" ? "Manual ▾" : "Auto ▾";
+  cbAutoBtn.title = `Modo de permisos: ${state.approvalMode === "manual" ? "Manual" : "Auto"}`;
+  cbAutoBtn.classList.toggle("active", state.approvalMode === "auto");
+}
 
-  const makeItem = (label, sub, onClick, active) => {
+function renderPermissionsPopover() {
+  closePopover();
+  const pop = document.createElement("div");
+  pop.id = "popover-permissions";
+  pop.className = "popover-permissions";
+
+  const head = document.createElement("div");
+  head.className = "popover-permissions-head";
+  head.textContent = "Modo de permisos";
+  pop.appendChild(head);
+
+  const items = [
+    { key: "auto", label: "Auto", desc: "Ejecuta acciones seguras sin confirmación paso a paso" },
+    { key: "manual", label: "Manual", desc: "Pide aprobación antes de comandos y cambios" },
+  ];
+
+  for (const it of items) {
     const item = document.createElement("div");
-    item.className = "model-item";
-    item.style.cssText = "padding:8px 10px;border-bottom:1px solid var(--border);font-size:12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;";
-    const left = document.createElement("span");
-    left.textContent = label;
-    left.style.whiteSpace = "nowrap";
-    left.style.overflow = "hidden";
-    left.style.textOverflow = "ellipsis";
-    left.style.minWidth = "0";
-    item.appendChild(left);
-    if (sub) {
-      const span = document.createElement("span");
-      span.textContent = sub;
-      span.style.fontSize = "10px";
-      span.style.color = "var(--text-muted)";
-      item.appendChild(span);
-    }
-    if (active) {
-      const mark = document.createElement("span");
-      mark.textContent = "✓";
-      mark.style.color = "var(--sb-accent)";
-      mark.style.fontWeight = "700";
-      item.appendChild(mark);
-    }
-    item.addEventListener("click", onClick);
-    list.appendChild(item);
-  };
-
-  // Apagado
-  makeItem("Desactivado", null, () => {
-    state.autoFree = null;
-    state.autoFreeTierName = null;
-    updateAutoFreeUI();
-    closeDropdown();
-  }, !state.autoFree);
-
-  // Niveles T1, T2, T3
-  for (const tier of [1, 2, 3]) {
-    const tierLabels = { 1: "T1 — Razonamiento y código", 2: "T2 — Balanceados", 3: "T3 — Respaldo ligero" };
-    makeItem(tierLabels[tier], "Selección automática por nivel", async () => {
-      try {
-        const sel = await state.ogApi.free.select({ tierPreference: tier });
-        if (sel.ok) {
-          state.autoFree = { tier, modelId: sel.model.id };
-          state.autoFreeTierName = sel.model.name;
-          updateAutoFreeUI();
-        } else {
-          showToast("No hay proveedor gratuito disponible en este nivel");
-        }
-      } catch (_) {
-        showToast("Error al seleccionar modelo gratuito");
-      }
-      closeDropdown();
-    }, state.autoFree && state.autoFree.tier === tier);
+    item.className = `popover-permission-item${state.approvalMode === it.key ? " active" : ""}`;
+    item.type = "button";
+    const name = document.createElement("span");
+    name.textContent = it.label;
+    item.appendChild(name);
+    const desc = document.createElement("span");
+    desc.className = "popover-permission-desc";
+    desc.textContent = it.desc;
+    item.appendChild(desc);
+    const ck = document.createElement("span");
+    ck.className = "popover-permission-check";
+    ck.textContent = "✓";
+    item.appendChild(ck);
+    item.addEventListener("click", () => {
+      state.approvalMode = it.key;
+      updateAutoButtonLabel();
+      saveSettings();
+      closePopover();
+    });
+    pop.appendChild(item);
   }
 
-  // Separador
-  const sep = document.createElement("div");
-  sep.style.cssText = "height:1px;background:var(--border);margin:6px 0;";
-  list.appendChild(sep);
+  cbAutoBtn.appendChild(pop);
 
-  // Modelos manuales
-  makeItem("Modelos manuales", "Seleccionar un modelo específico", () => {
-    renderModelDropdown();
-    closeDropdown();
-  });
-
-  // Configurar API keys
-  makeItem("Configurar API keys…", "OpenRouter, Groq, Gemini, Ollama", () => {
-    openSettings();
-    closeDropdown();
-  });
-
-  modelSelect.appendChild(list);
-
-  window.addEventListener("click", function closeOnOutside(e) {
-    if (!list.contains(e.target) && e.target !== autoFreeBtn) {
-      list.remove();
-      window.removeEventListener("click", closeOnOutside);
+  const removeOnOutside = (e) => {
+    if (!pop.contains(e.target) && e.target !== cbAutoBtn) {
+      pop.remove();
+      window.removeEventListener("click", removeOnOutside);
+      window.removeEventListener("keydown", onKey);
     }
-  }, { once: true });
+  };
+  const onKey = (e) => { if (e.key === "Escape") { pop.remove(); window.removeEventListener("click", removeOnOutside); window.removeEventListener("keydown", onKey); } };
+  window.addEventListener("click", removeOnOutside);
+  window.addEventListener("keydown", onKey);
+}
+
+function saveSettings() {
+  try {
+    if (state.ogApi && state.ogApi.settings) {
+      state.ogApi.settings.update({ ...state.config, settings: { ...(state.config && state.config.settings || {}), approvalMode: state.approvalMode } });
+    }
+  } catch (_) {}
 }
 
 function updateConsumption() {
-  if (!consumptionFill || !consumptionText) return;
-  const pct = Math.min(state.sessionTokens / state.SESSION_TOKEN_LIMIT, 1);
-  const offset = 75 * (1 - pct);
-  consumptionFill.style.strokeDashoffset = offset;
-  consumptionText.textContent = `${state.sessionTokens.toLocaleString()}/${state.SESSION_TOKEN_LIMIT.toLocaleString()}`;
-}
-
-function renderModelDropdown() {
-  closeDropdown();
-  const list = document.createElement("div");
-  list.className = "model-list";
-  for (const m of state.models) {
-    const item = document.createElement("div");
-    item.className = "model-item";
-    item.style.cssText = "padding:8px 10px;border-bottom:1px solid var(--border);font-size:12px;cursor:pointer;";
-    item.textContent = m.name;
-    if (state.activeModelId === m.id) item.style.fontWeight = "700";
-    item.addEventListener("click", () => {
-      state.activeModelId = m.id;
-      state.activeModel = m;
-      const next = { ...state.config, activeModelId: m.id };
-      state.ogApi.config.set(next);
-      state.config = next;
-      updateModelLabel();
-      closeDropdown();
-    });
-    list.appendChild(item);
-  }
-  modelSelect.appendChild(list);
-}
-
-function closeDropdown() {
-  const list = modelSelect.querySelector(".model-list");
-  if (list) list.remove();
+  const pct = clampPct(state.sessionTokens / state.SESSION_TOKEN_LIMIT * 100);
+  state.contextPct = pct;
+  updateStatusBar();
 }
 
 /* ============ Utilidades ============ */

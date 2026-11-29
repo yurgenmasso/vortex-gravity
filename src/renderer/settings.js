@@ -25,6 +25,7 @@ let sectionsOrder = [];
 const DEFAULTS = {
   agentMode: "Code",
   agentApproval: "Auto",
+  approvalMode: "auto",
   maxContext: 50000,
   cooldownBase: 5,
   textSizeInterface: "Normal",
@@ -634,7 +635,7 @@ function renderAgentBehavior() {
   h.textContent = "Comportamiento del Agente";
   wrap.appendChild(h);
   addSelect(wrap, "Modo predeterminado", settings.agentMode, [["Code", "Code"], ["Architect", "Architect"], ["Ask", "Ask"], ["Debug", "Debug"]], (v) => { settings.agentMode = v; save(); });
-  addSelect(wrap, "Política de aprobación", settings.agentApproval, [["Auto", "Auto"], ["Preguntar antes de comandos", "Preguntar antes de comandos"]], (v) => { settings.agentApproval = v; save(); });
+  addSelect(wrap, "Política de aprobación", settings.approvalMode, [["auto", "Auto"], ["manual", "Manual"]], (v) => { settings.approvalMode = v; save(); });
   addText(wrap, "Límite máximo de contexto (tokens)", String(settings.maxContext || 50000), "50000", (v) => {
     const n = parseInt(v, 10) || 50000;
     settings.maxContext = n;

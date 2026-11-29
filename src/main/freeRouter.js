@@ -27,6 +27,8 @@ const ALLOWED_HOSTS = new Set([
 function isAllowedHost(url) {
   try {
     const u = new URL(String(url));
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    if (u.username || u.password) return false;
     return ALLOWED_HOSTS.has(u.hostname);
   } catch (_) {
     return false;
@@ -54,7 +56,8 @@ const TIER2_KEYWORDS = ["32b", "24b", "14b", "flash", "mixtral", "sonnet"];
 const TIER3_KEYWORDS = ["8b", "7b", "9b", "mini", "lite", "nano", "3b"];
 
 function classifyTier(modelId) {
-  const lower = modelId.toLowerCase();
+  if (!modelId) return 2;
+  const lower = String(modelId).toLowerCase();
   for (const kw of TIER1_KEYWORDS) if (lower.includes(kw)) return 1;
   for (const kw of TIER2_KEYWORDS) if (lower.includes(kw)) return 2;
   for (const kw of TIER3_KEYWORDS) if (lower.includes(kw)) return 3;

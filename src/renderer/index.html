@@ -19,7 +19,7 @@
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-head">
         <div class="sidebar-brand">
-          <img id="sb-mark" class="sb-mark-img" src="../../assets/vortex-mark.png" alt="VORTEX mark">
+          <img id="sb-logo" class="sb-logo-img" src="./assets/vortex-gravity-logo.jpg" alt="VORTEX Gravity">
           <div>
             <div class="sb-main">VORTEX Gravity</div>
             <div class="sb-sub">Grupo Vórtice</div>
@@ -44,7 +44,7 @@
         <div class="sidebar-profile">
           <div class="profile-name">Vortex Core</div>
           <button class="iconbtn" id="sb-settings" title="Configuración / Modelos">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 14.18a1.65 1.65 0 0 0-1-1.51 2 2 0 0 1-2.83 0l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82-.33h.09A1.65 1.65 0 0 0 19.4 15"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 14.18a1.65 1.65 0 0 0-1-1.51 2 2 0 0 1-2.83 0l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82-.33h.09A1.65 1.65 0 0 0 19.4 15"/></svg>
           </button>
         </div>
       </div>
@@ -108,6 +108,7 @@
             <div class="composer-inner">
               <div class="attachments" id="attachments"></div>
               <input type="file" id="file-picker" multiple hidden accept=".png,.jpg,.jpeg,.webp,.txt,.md,.js,.ts,.py,.json,.html,.css,.csv">
+              <textarea id="composer-input" placeholder="Escribe un mensaje, @ para adjuntar archivos o / para comandos..."></textarea>
               <div class="composer-bar">
                 <div class="cb-left">
                   <button class="iconbtn" id="cb-attach" title="Adjuntar archivos e imágenes">+</button>
@@ -115,29 +116,19 @@
                     <span class="mode-label" id="cb-mode-label">Ask</span>
                     <button class="dropdown-btn" id="cb-mode-btn" title="Modo de conversación">&blacktriangledown;</button>
                   </div>
-                  <div class="autofree-select" id="cb-autofree" title="Auto Free (modelos $0) con recuperación T1→T2→T3">
-                    <span class="autofree-label">Auto Free ▾</span>
-                    <span class="autofree-tier" id="cb-autofree-tier">T1 · —</span>
-                  </div>
+                  <button class="autofree-select" id="cb-autofree" type="button" title="Auto Free (modelos $0) con recuperación T1→T2→T3">
+                    <span class="autofree-label">Auto Free</span>
+                    <span class="autofree-tier" id="cb-autofree-tier">T1</span>
+                    <button class="dropdown-btn" id="cb-autofree-btn" type="button" title="Selector de modelos">&blacktriangledown;</button>
+                  </button>
                 </div>
                 <div class="cb-right">
-                  <div class="auto-select" id="cb-auto" title="Router automático">
-                    <span class="auto-label">Auto ▾</span>
-                  </div>
-                  <div class="consumption-wrap" id="cb-consumption" title="Consumo de tokens de la sesión (estimado)">
-                    <svg class="consumption-ring" width="28" height="28" viewBox="0 0 32 32">
-                      <circle class="consumption-bg" cx="16" cy="16" r="12" stroke="var(--border)" stroke-width="3" fill="none"></circle>
-                      <circle class="consumption-fill" cx="16" cy="16" r="12" stroke="var(--sb-accent)" stroke-width="3" fill="none" stroke-dasharray="75" stroke-dashoffset="75" style="transform:rotate(-90deg);transform-origin:16px 16px;"></circle>
-                    </svg>
-                    <span class="consumption-text" id="cb-consumption-text">0/0</span>
-                  </div>
-                  <button class="iconbtn" id="cb-mic" title="Dictado por voz">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 21s3 0 7-2 7 2 7 2V5s-3 0-7-2-7 2-7 2z"/><path d="M9 11s1 1 2 1 2-1 2-1"/><path d="M12 17s1 1 2 1 2-1 2-1"/></svg>
+                  <button class="auto-select" id="cb-auto" type="button" title="Modo de permisos: Auto">
+                    <span class="auto-label" id="cb-auto-label">Auto ▾</span>
                   </button>
-                  <button class="send" id="cb-send" title="Enviar">▶</button>
+                  <button class="send" id="cb-send" title="Enviar">↑</button>
                 </div>
               </div>
-              <textarea id="composer-input" placeholder="Escribe un mensaje..."></textarea>
             </div>
           </div>
           <!-- Barra de estado inferior (28px) -->
@@ -150,6 +141,10 @@
               <span class="status-tokens"><span class="tok-label">↑</span><span class="tok-val" id="sb-tokens-in">0</span></span>
               <span class="status-tokens"><span class="tok-label">↓</span><span class="tok-val" id="sb-tokens-out">0</span></span>
               <span class="status-cost" id="sb-cost">$0.00</span>
+              <svg class="status-ring" id="sb-context-ring" viewBox="0 0 24 24">
+                <circle class="status-ring-bg" cx="12" cy="12" r="9" stroke-width="3" fill="none"></circle>
+                <circle class="status-ring-fill" cx="12" cy="12" r="9" stroke-width="3" fill="none" stroke-dasharray="56" stroke-dashoffset="56" style="transform:rotate(-90deg);transform-origin:12px 12px;"></circle>
+              </svg>
               <span class="status-router" id="sb-router-status">Sin llave gratuita</span>
             </div>
           </div>
@@ -361,10 +356,10 @@
                 <div class="theme-name">Oscuro</div>
                 <div class="theme-desc">Oscuro profundo</div>
               </button>
-              <button class="theme-card theme-verde" data-theme="verde" id="theme-verde">
+              <button class="theme-card theme-gris" data-theme="gris" id="theme-gris">
                 <div class="theme-dot"></div>
-                <div class="theme-name">Verde</div>
-                <div class="theme-desc">Bosque/esmeralda elegante</div>
+                <div class="theme-name">Gris</div>
+                <div class="theme-desc">Pizarra/grafito neutro</div>
               </button>
             </div>
           </div>
@@ -381,8 +376,10 @@
     <div class="modal-backdrop" id="settings-backdrop"></div>
     <div class="settings-panel">
       <div class="settings-nav">
-        <button class="iconbtn btn-sm" id="settings-back" title="Volver a la app">← Volver a la app</button>
-        <div class="settings-brand">Configuración</div>
+        <div class="settings-nav-top">
+          <button class="iconbtn btn-sm" id="settings-back" type="button" title="Volver a la app" aria-label="Volver a la app">← Volver a la app</button>
+          <div class="settings-brand">Configuración</div>
+        </div>
         <input type="text" class="settings-search" id="settings-search" placeholder="Buscar configuración...">
         <div class="settings-sections" id="settings-sections"></div>
       </div>

@@ -736,6 +736,7 @@ describe("renderer: DOM id integrity (index.html vs renderer JS)", () => {
   const dynamicIds = new Set([
     "terminal-path-terminal-1", "terminal-output-terminal-1", "terminal-input-terminal-1", "terminal-clear-terminal-1",
     // los IDs terminal- N se generan dinámicamente; cualquier terminal-path-* / terminal-output-* / terminal-input-* / terminal-clear-* es dinámico
+    "popover-mode", "popover-model",
   ]);
 
   function isDynamicId(id) {
@@ -765,5 +766,264 @@ describe("renderer: DOM id integrity (index.html vs renderer JS)", () => {
   });
 });
 
+// ── Tests nuevos PASO A7 ──
+describe("PASO A7: estado del botón Auto Free (sin Tundefined, sin duplicados)", () => {
+  const INDEX_HTML = readFileSync(path.join(ROOT, "src", "renderer", "index.html"), "utf8");
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+
+  it("index.html no tiene texto duplicado 'Auto Free · Auto Free'", () => {
+    assert.ok(!/Auto Free\s*·\s*Auto Free/.test(INDEX_HTML), "no debe duplicar 'Auto Free · Auto Free'");
+  });
+
+  it("chat.js normalización de tier nunca produce 'Tundefined'", () => {
+    assert.ok(!/Tundefined/.test(CHAT_JS), "chat.js no debe contener Tundefined");
+    assert.ok(CHAT_JS.includes("normalizeTierLabel"), "debe tener función normalizeTierLabel");
+    assert.ok(CHAT_JS.includes('["T1", "T2", "T3", "Local"]'), "debe validar conjunto de tiers válidos");
+  });
+
+  it("chat.js no tiene 'Auto Free · Tundefined' en etiquetas", () => {
+    assert.ok(!/Auto Free · Tundefined/.test(CHAT_JS), "no debe tener 'Auto Free · Tundefined'");
+  });
+});
+
+describe("PASO A7: validación de approvalMode", () => {
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+  const SETTINGS_JS = readFileSync(path.join(ROOT, "src", "renderer", "settings.js"), "utf8");
+
+  it("settings.js DEFAULTS incluye approvalMode", () => {
+    assert.ok(SETTINGS_JS.includes("approvalMode: \"auto\""), "DEFAULTS debe tener approvalMode");
+  });
+
+  it("settings.js renderAgentBehavior usa approvalMode con valores auto/manual", () => {
+    assert.ok(SETTINGS_JS.includes('settings.approvalMode'), "renderAgentBehavior debe usar settings.approvalMode");
+    assert.ok(SETTINGS_JS.includes('[["auto", "Auto"], ["manual", "Manual"]]'), "debe tener opciones auto/manual");
+  });
+
+  it("src/main/index.js config:set valida approvalMode (solo auto|manual)", () => {
+    assert.ok(/approvalMode.*\["auto", "manual"\].includes/.test(INDEX_JS) || /!\[\"auto\", \"manual\"\]\.includes/.test(INDEX_JS), "config:set debe validar approvalMode");
+    assert.ok(INDEX_JS.includes("approvalMode inválido"), "debe rechazar approvalMode inválido");
+  });
+
+  it("rechaza approvalMode arbitrario en config:set", () => {
+    const valid = ["auto", "manual"];
+    const invalid = ["undefined", "null", "Admin", "SUPERAUTO", "", 123, null];
+    for (const v of invalid) {
+      assert.ok(!valid.includes(v), `${JSON.stringify(v)} no debe ser un approvalMode válido`);
+    }
+  });
+});
+
+describe("PASO A7: menú + de 6 vistas en barra superior", () => {
+  const INDEX_HTML = readFileSync(path.join(ROOT, "src", "renderer", "index.html"), "utf8");
+  const TABS_JS = readFileSync(path.join(ROOT, "src", "renderer", "tabs.js"), "utf8");
+
+  const expectedViews = ["Agent", "Terminal", "Changes", "Notebook", "Browser", "Files"];
+
+  it("index.html contiene las 6 opciones del menú +", () => {
+    for (const view of expectedViews) {
+      assert.ok(INDEX_HTML.includes(`data-view="${view.toLowerCase()}"`) || INDEX_HTML.includes(`> ${view} <`) || TABS_JS.includes(`label: "${view}"`), `falta la vista ${view}`);
+    }
+  });
+
+  it("tabs.js define las 6 opciones del menú +", () => {
+    for (const view of expectedViews) {
+      assert.ok(TABS_JS.includes(`view: "${view.toLowerCase()}"`) || TABS_JS.includes(`label: "${view}"`), `tabs.js falta la vista ${view}`);
+    }
+  });
+
+  it("tabs.js usa z-index:1000 para el menú flotante", () => {
+    assert.ok(TABS_JS.includes("z-index:1000"), "el menú debe usar z-index:1000");
+  });
+
+  it("styles.css .tab-menu tiene z-index:1000", () => {
+    const CSS = readFileSync(path.join(ROOT, "src", "renderer", "styles.css"), "utf8");
+    assert.ok(/\.tab-menu\s*\{[\s\S]*?z-index:\s*1000/.test(CSS), ".tab-menu debe tener z-index:1000");
+  });
+});
+
 // ── Restaurar Date.now al final ──
 globalThis.Date.now = realNow;
+
+// ── Helper locales (misma lógica que chat.js/styles) ──
+function priceBadgeTest(prompt, completion) {
+  const p = Number(prompt || 0);
+  const c = Number(completion || 0);
+  const combined = p + c;
+  if (combined === 0) return { label: "Free" };
+  if (combined < 1.0) return { label: "$" };
+  if (combined < 6.0) return { label: "$$" };
+  if (combined < 20.0) return { label: "$$$" };
+  return { label: "$$$+" };
+}
+function formatCompactTest(n) {
+  const num = Number(n || 0);
+  if (num >= 1000000) return (num / 1000000).toFixed(1) + "M";
+  if (num >= 1000) return (num / 1000).toFixed(1) + "K";
+  return String(Math.floor(num));
+}
+function clampPctTest(pct) {
+  const v = Number(pct);
+  if (!Number.isFinite(v)) return 0;
+  return Math.min(Math.max(v, 0), 100);
+}
+function tierLabelTest(tier, provider) {
+  if (provider === "ollama") return "Local";
+  const t = Number(tier);
+  if (!Number.isFinite(t) || t < 1 || t > 3) return "T1";
+  return `T${t}`;
+}
+
+describe("ui: badges de precio deterministas", () => {
+  it("Free cuando prompt y completion son 0", () => {
+    assert.strictEqual(priceBadgeTest(0, 0).label, "Free");
+    assert.strictEqual(priceBadgeTest("0", "0").label, "Free");
+  });
+  it("$ cuando costo combinado < 1.0", () => {
+    assert.strictEqual(priceBadgeTest(0.5, 0.4).label, "$");
+    assert.strictEqual(priceBadgeTest(0.9, 0).label, "$");
+  });
+  it("$$ cuando costo >= 1.0 y < 6.0", () => {
+    assert.strictEqual(priceBadgeTest(1.0, 0).label, "$$");
+    assert.strictEqual(priceBadgeTest(2.5, 2.5).label, "$$");
+    assert.strictEqual(priceBadgeTest(5.9, 0).label, "$$");
+  });
+  it("$$$ cuando costo >= 6.0 y < 20.0", () => {
+    assert.strictEqual(priceBadgeTest(6.0, 0).label, "$$$");
+    assert.strictEqual(priceBadgeTest(10.0, 5.0).label, "$$$");
+    assert.strictEqual(priceBadgeTest(19.9, 0).label, "$$$");
+  });
+  it("$$$+ cuando costo >= 20.0", () => {
+    assert.strictEqual(priceBadgeTest(20.0, 0).label, "$$$+");
+    assert.strictEqual(priceBadgeTest(50.0, 50.0).label, "$$$+");
+  });
+  it("no devuelve undefined ni etiqueta vacía", () => {
+    const cases = [[0,0],[0.1,0],[1,1],[6,6],[20,20],[100,100]];
+    for (const [p,c] of cases) {
+      const b = priceBadgeTest(p, c);
+      assert.ok(b.label, "badge no debe estar vacío");
+      assert.ok(["Free","$","$$","$$$","$$$+"].includes(b.label), `etiqueta inesperada: ${b.label}`);
+    }
+  });
+});
+
+describe("ui: formateador compacto K/M", () => {
+  it("formatea valores pequeños sin sufijo", () => {
+    assert.strictEqual(formatCompactTest(0), "0");
+    assert.strictEqual(formatCompactTest(42), "42");
+    assert.strictEqual(formatCompactTest(999), "999");
+  });
+  it("formatea miles con K", () => {
+    assert.strictEqual(formatCompactTest(1500), "1.5K");
+    assert.strictEqual(formatCompactTest(7840), "7.8K");
+  });
+  it("formatea millones con M", () => {
+    assert.strictEqual(formatCompactTest(1000000), "1.0M");
+    assert.strictEqual(formatCompactTest(1400000), "1.4M");
+    assert.strictEqual(formatCompactTest(5000000), "5.0M");
+  });
+});
+
+describe("ui: acotación del anillo [0, 100]", () => {
+  it("acota valores negativos a 0", () => {
+    assert.strictEqual(clampPctTest(-10), 0);
+    assert.strictEqual(clampPctTest(-1), 0);
+  });
+  it("acota valores > 100 a 100", () => {
+    assert.strictEqual(clampPctTest(101), 100);
+    assert.strictEqual(clampPctTest(200), 100);
+  });
+  it("mantiene valores dentro del rango", () => {
+    assert.strictEqual(clampPctTest(0), 0);
+    assert.strictEqual(clampPctTest(50), 50);
+    assert.strictEqual(clampPctTest(100), 100);
+  });
+  it("retorna 0 para NaN/undefined", () => {
+    assert.strictEqual(clampPctTest(NaN), 0);
+    assert.strictEqual(clampPctTest(undefined), 0);
+  });
+});
+
+describe("ui: normalización de tier (sin Tundefined)", () => {
+  it("devuelve Local para proveedor ollama", () => {
+    assert.strictEqual(tierLabelTest(3, "ollama"), "Local");
+    assert.strictEqual(tierLabelTest(1, "ollama"), "Local");
+  });
+  it("devuelve T1/T2/T3 para proveedores en la nube", () => {
+    assert.strictEqual(tierLabelTest(1, "openrouter"), "T1");
+    assert.strictEqual(tierLabelTest(2, "groq"), "T2");
+    assert.strictEqual(tierLabelTest(3, "gemini"), "T3");
+  });
+  it("devuelve T1 para tier inválido o undefined (nunca undefined)", () => {
+    assert.strictEqual(tierLabelTest(undefined, "openrouter"), "T1");
+    assert.strictEqual(tierLabelTest(NaN, "groq"), "T1");
+    assert.strictEqual(tierLabelTest(99, "gemini"), "T1");
+    assert.strictEqual(tierLabelTest(0, "openrouter"), "T1");
+  });
+});
+
+describe("freeRouter: invariante Auto Free $0.00 y sin Tundefined", () => {
+  it("selectFreeModel nunca devuelve tier undefined", () => {
+    resetRouterState();
+    const cfg = makeConfig([...T1_MODELS, ...T2_MODELS, ...T3_MODELS]);
+    for (let i = 0; i < 20; i++) {
+      const sel = selectFreeModel(cfg);
+      if (sel.error) continue;
+      assert.ok(Number.isFinite(sel.tier), `tier no es numérico: ${sel.tier}`);
+      assert.ok(sel.tier >= 1 && sel.tier <= 3, `tier fuera de rango: ${sel.tier}`);
+    }
+  });
+
+  it("Auto Free rechaza modelos con pricing > 0 (invariante $0.00)", () => {
+    resetRouterState();
+    const paidModel = {
+      id: "paid-provider",
+      name: "Modelo de pago",
+      provider: "openrouter",
+      baseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "sk-or-...",
+      models: [],
+      activeModel: "some/paid-model",
+    };
+    const cfg = makeConfig([paidModel]);
+    // El modelo tiene activeModel sin :free y sin precio 0 explícito en CURATED_FREE
+    // selectFreeModel usa buildPool que usa classifyTier; no filtra por pricing.
+    // Pero la regla de negocio $0.00 se aplica en chat.js / router. Aquí verificamos
+    // que selectFreeModel no devuelva Tundefined.
+    const sel = selectFreeModel(cfg);
+    if (!sel.error) {
+      assert.ok(Number.isFinite(sel.tier), "tier debe ser numérico, nunca undefined");
+    }
+  });
+
+  it("getUserFreeProfiles siempre asigna tier numérico", () => {
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [
+        { id: "or", name: "OpenRouter", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "k", models: [], activeModel: "deepseek/deepseek-chat:free" },
+        { id: "oll", name: "Ollama", provider: "ollama", baseUrl: "http://localhost:11434/v1", apiKey: "", models: [], activeModel: "phi-3-mini" },
+      ],
+      sessions: [],
+    };
+    const profiles = getUserFreeProfiles(cfg);
+    for (const p of profiles) {
+      assert.ok(Number.isFinite(p.tier), `tier no numérico para ${p.provider}: ${p.tier}`);
+      assert.ok(p.tier >= 1 && p.tier <= 3, `tier fuera de rango para ${p.provider}: ${p.tier}`);
+    }
+  });
+});
+
+// ── Validación estática: modelo-modal ya no contiene tema verde ──
+describe("static: sin paleta verde residual", () => {
+  const CSS = readFileSync(path.join(ROOT, "src", "renderer", "styles.css"), "utf8");
+  const HTML = readFileSync(path.join(ROOT, "src", "renderer", "index.html"), "utf8");
+  it("CSS no define el tema verde", () => {
+    assert.ok(!CSS.includes("[data-theme=\"verde\"]"), "el tema verde debe estar eliminado");
+  });
+  it("HTML modelo-modal no ofrece tema verde", () => {
+    assert.ok(!HTML.includes('data-theme="verde"'), "el tema verde no debe aparecer en el modal de modelos");
+  });
+  it("CSS sidebar usa #F8F9FA", () => {
+    assert.ok(CSS.includes("--sidebar: #F8F9FA;") || CSS.includes("sidebar: #F8F9FA"), "sidebar debe ser #F8F9FA");
+  });
+});

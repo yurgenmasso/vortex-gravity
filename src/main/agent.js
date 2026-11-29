@@ -94,6 +94,9 @@ const TOOLS = [
 ];
 
 function resolveSafe(workspace, target) {
+  if (typeof target !== "string" || target.includes("\0")) {
+    return { ok: false, resolved: null };
+  }
   const workspaceResolved = path.resolve(workspace);
   const targetResolved = path.resolve(workspaceResolved, target);
   const ok =

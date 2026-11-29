@@ -16,6 +16,40 @@ let mainWindow = null;
 const streams = new Map(); // id -> { controller, aborted }
 let currentWorkspace = null;
 
+// Caché del catálogo público de OpenRouter (TTL 30 min, sin red persistente)
+let catalogCache = { models: null, fetchedAt: 0 };
+const CATALOG_TTL_MS = 30 * 60 * 1000;
+const CATALOG_TIMEOUT_MS = 6000;
+const OPENROUTER_CATALOG_URL = "https://openrouter.ai/api/v1/models";
+
+function priceLabel(prompt, completion) {
+  const p = Number(prompt || 0);
+  const c = Number(completion || 0);
+  const combined = p + c;
+  if (!Number.isFinite(combined) || combined < 0) return "Free";
+  if (combined === 0) return "Free";
+  if (combined < 1.0) return "$";
+  if (combined < 6.0) return "$$";
+  if (combined < 20.0) return "$$$";
+  return "$$$+";
+}
+
+function localCuratedCatalog() {
+  return [
+    { id: "deepseek/deepseek-chat:free", name: "DeepSeek Chat", provider: "openrouter", pricing: { prompt: "0", completion: "0" }, tier: 1 },
+    { id: "deepseek/deepseek-coder:free", name: "DeepSeek Coder", provider: "openrouter", pricing: { prompt: "0", completion: "0" }, tier: 1 },
+    { id: "qwen/qwen-2.5-coder-32b:free", name: "Qwen 2.5 Coder 32B", provider: "openrouter", pricing: { prompt: "0", completion: "0" }, tier: 1 },
+    { id: "qwen/qwen3-235b-a22b:free", name: "Qwen3 235B", provider: "openrouter", pricing: { prompt: "0", completion: "0" }, tier: 1 },
+    { id: "meta-llama/llama-3.3-70b-instruct:free", name: "Llama 3.3 70B", provider: "openrouter", pricing: { prompt: "0", completion: "0" }, tier: 1 },
+    { id: "google/gemini-2.5-pro-exp:free", name: "Gemini 2.5 Pro", provider: "openrouter", pricing: { prompt: "0", completion: "0" }, tier: 1 },
+    { id: "google/gemini-2.0-flash-exp:free", name: "Gemini 2.0 Flash", provider: "openrouter", pricing: { prompt: "0", completion: "0" }, tier: 1 },
+    { id: "google/gemma-3-27b-it:free", name: "Gemma 3 27B", provider: "openrouter", pricing: { prompt: "0", completion: "0" }, tier: 1 },
+    { id: "mistralai/mistral-large:free", name: "Mistral Large", provider: "openrouter", pricing: { prompt: "0", completion: "0" }, tier: 1 },
+    { id: "mistralai/codestral-mamba:free", name: "Codestral Mamba", provider: "openrouter", pricing: { prompt: "0", completion: "0" }, tier: 1 },
+    { id: "meta-llama/llama-3.1-8b-instruct:free", name: "Llama 3.1 8B", provider: "openrouter", pricing: { prompt: "0", completion: "0" }, tier: 3 },
+  ];
+}
+
 fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 
 function defaultConfig() {
@@ -158,6 +192,15 @@ function sessionPath(id) {
 
 function makeId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function normalizeWorkspaceKey(p) {
+  if (!p) return null;
+  let normalized = String(p);
+  try { normalized = path.resolve(normalized); } catch (_) {}
+  normalized = normalized.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (process.platform === "win32") normalized = normalized.toLowerCase();
+  return normalized || null;
 }
 
 function encryptApiKey(apiKey) {
@@ -365,7 +408,12 @@ ipcMain.handle("config:get", () => {
   }
   return safeCfg;
 });
-ipcMain.handle("config:set", (_, cfg) => writeConfig(cfg));
+ipcMain.handle("config:set", (_, cfg) => {
+  if (cfg && cfg.settings && cfg.settings.approvalMode && !["auto", "manual"].includes(cfg.settings.approvalMode)) {
+    return { ok: false, error: "approvalMode inválido: debe ser 'auto' o 'manual'" };
+  }
+  return writeConfig(cfg);
+});
 
 // ---------- IPC: modelos ----------
 ipcMain.handle("models:list", async (_, { modelProfileId }) => {
@@ -389,6 +437,71 @@ ipcMain.handle("models:list", async (_, { modelProfileId }) => {
   } catch (e) {
     return { ok: false, error: e.message };
   }
+});
+
+ipcMain.handle("models:catalog", async () => {
+  const now = Date.now();
+  if (catalogCache.models && now - catalogCache.fetchedAt < CATALOG_TTL_MS) {
+    return { ok: true, models: catalogCache.models, cached: true };
+  }
+
+  let remote = [];
+  try {
+    const url = new URL(OPENROUTER_CATALOG_URL);
+    if (!isAllowedHost(url.toString())) throw new Error("Host no permitido en lista blanca");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CATALOG_TIMEOUT_MS);
+    const res = await fetch(url.toString(), {
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+      redirect: "error",
+    });
+    clearTimeout(timer);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    remote = (data.data || []).map((m) => ({
+      id: m.id || "",
+      name: m.name || m.id || "",
+      provider: "openrouter",
+      pricing: m.pricing || { prompt: "0", completion: "0" },
+      tier: freeRouter.classifyTier(m.id || ""),
+    }));
+  } catch (_) {
+    remote = localCuratedCatalog();
+  }
+
+  const cfg = readConfig();
+  const user = (cfg.models || [])
+    .filter((m) => (m.provider === "openrouter" || m.provider === "groq" || m.provider === "gemini") && m.apiKey)
+    .map((m) => ({
+      id: m.id,
+      name: m.name || m.id,
+      provider: m.provider,
+      baseUrl: m.baseUrl || "",
+      activeModel: m.activeModel || null,
+      tier: freeRouter.classifyTier(m.activeModel || m.id),
+      pricing: { prompt: "0", completion: "0" },
+    }));
+  const ollama = (cfg.models || []).find((m) => m.provider === "ollama");
+  if (ollama) {
+    user.push({
+      id: ollama.id,
+      name: ollama.name || "Ollama (local)",
+      provider: "ollama",
+      baseUrl: ollama.baseUrl || OLLAMA_TAGS_URL,
+      activeModel: ollama.activeModel || null,
+      tier: freeRouter.classifyTier(ollama.activeModel || ollama.id),
+      pricing: { prompt: "0", completion: "0" },
+    });
+  }
+
+  const out = [...user, ...remote.map((m) => ({
+    ...m,
+    priceLabel: priceLabel(m.pricing?.prompt, m.pricing?.completion),
+  }))];
+
+  catalogCache = { models: out, fetchedAt: now };
+  return { ok: true, models: out, cached: false };
 });
 
 ipcMain.handle("models:test", async (_, { modelProfileId }) => {
@@ -799,7 +912,8 @@ ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages
 
           // Manual confirmation
           const cfg = readConfig();
-          const isManual = cfg.autoConfirm === false;
+          const approvalMode = (cfg.settings && cfg.settings.approvalMode === "manual") ? "manual" : "auto";
+          const isManual = approvalMode === "manual";
           if (isManual) {
             const pending = { resolve: null, reject: null, aborted: false, tool: call };
             const p = new Promise((res, rej) => { pending.resolve = res; pending.reject = rej; });
@@ -949,7 +1063,7 @@ ipcMain.handle("session:save", (_, session) => {
     title: session.title || "Nueva sesi\u00f3n",
     updatedAt: session.updatedAt || Date.now(),
     messages: session.messages || [],
-    workspace: session.workspace || null,
+    workspace: normalizeWorkspaceKey(session.workspace) || null,
   };
   fs.writeFileSync(sessionPath(id), JSON.stringify(record, null, 2), "utf8");
 
@@ -1009,6 +1123,34 @@ ipcMain.handle("session:export", async (_, { id }) => {
   } catch (e) {
     return { ok: false, error: e.message };
   }
+});
+
+// ---------- IPC: chats:create ----------
+ipcMain.handle("chats:create", async (_, { title, workspacePath }) => {
+  const id = makeId();
+  const now = Date.now();
+  const session = {
+    id,
+    title: String(title || "Nuevo chat").trim() || "Nuevo chat",
+    updatedAt: now,
+    messages: [],
+    workspace: normalizeWorkspaceKey(workspacePath) || null,
+  };
+  const record = {
+    id,
+    title: session.title,
+    updatedAt: session.updatedAt,
+    messages: [],
+    workspace: session.workspace,
+  };
+  fs.writeFileSync(sessionPath(id), JSON.stringify(record, null, 2), "utf8");
+  const cfg = readConfig();
+  const existing = cfg.sessions.findIndex((s) => s.id === id);
+  const entry = { id, title: record.title, updatedAt: record.updatedAt };
+  if (existing >= 0) cfg.sessions[existing] = entry;
+  else cfg.sessions.unshift(entry);
+  writeConfig(cfg);
+  return { id, ok: true };
 });
 
 // ---------- IPC: workspace ----------
