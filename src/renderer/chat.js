@@ -1,4 +1,5 @@
 import { markdown } from "./markdown.js";
+import { openSettings } from "./settings.js";
 
 const $ = (id) => document.getElementById(id);
 const messagesEl = $("messages");
@@ -7,8 +8,9 @@ const messagesWrap = $("messages-wrap");
 const composerInput = $("composer-input");
 const sendBtn = $("cb-send");
 const modelLabel = $("cb-model-label");
-const modelSelect = $("cb-model");
-const modePill = $("cb-mode");
+const modeSelect = $("cb-mode");
+const modelSelect = $("cb-mode");
+const modeLabelEl = $("cb-mode-label");
 const attachBtn = $("cb-attach");
 const micBtn = $("cb-mic");
 const filePicker = $("file-picker");
@@ -18,6 +20,12 @@ const autoFreeBtn = $("cb-autofree");
 const autoFreeTier = $("cb-autofree-tier");
 const consumptionFill = document.querySelector(".consumption-fill");
 const consumptionText = $("cb-consumption-text");
+const autoSelect = $("cb-auto");
+const sbBranch = $("sb-branch");
+const sbTokensIn = $("sb-tokens-in");
+const sbTokensOut = $("sb-tokens-out");
+const sbCost = $("sb-cost");
+const sbRouter = $("sb-router-status");
 
 let state = {
   ogApi: null,
@@ -38,7 +46,9 @@ let state = {
   autoFree: null,
   autoFreeTierName: null,
   sessionTokens: 0,
+  sessionTokensOut: 0,
   SESSION_TOKEN_LIMIT: 50000,
+  routerStatus: "Sin llave gratuita",
 };
 
 /* ============ Init ============ */
@@ -58,22 +68,41 @@ export function initChat(ogApi) {
   });
   composerInput.addEventListener("input", () => autoResize(composerInput));
 
-  // Modo Ask/Plan/Code
-  modePill.addEventListener("click", () => {
-    const order = ["Ask", "Plan", "Code"];
-    const idx = order.indexOf(state.mode);
-    state.mode = order[(idx + 1) % order.length];
-    updateModePill();
+  // Modo: selector [Code ▾] (Code, Architect, Ask, Debug)
+  modeSelect.addEventListener("click", (e) => {
+    if (e.target.id === "cb-mode-btn") renderModeDropdown();
+  });
+  modeSelect.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeDropdown();
   });
 
-  // Auto Free: abre menú desplegable con niveles y modelos manuales
+  // Auto Free: activo por defecto al iniciar (T1), abre menú de niveles
   autoFreeBtn.addEventListener("click", async () => {
     renderAutoFreeDropdown();
   });
+  ;(async () => {
+    try {
+      const sel = await state.ogApi.free.select({ tierPreference: 1 });
+      if (sel.ok) {
+        state.autoFree = { tier: sel.tier, modelId: sel.model.id };
+        state.autoFreeTierName = sel.model.name;
+      } else {
+        state.autoFree = null;
+        state.autoFreeTierName = null;
+        showNoFreeProviderNotice();
+      }
+    } catch (_) {
+      state.autoFree = null;
+      state.autoFreeTierName = null;
+      showNoFreeProviderNotice();
+    }
+    updateAutoFreeUI();
+    updateStatusBar();
+  })();
 
   // Selector de modelos
   modelSelect.addEventListener("click", (e) => {
-    if (e.target.id === "cb-model-config") return openModelManager();
+    if (e.target.id === "cb-model-config") return openSettings();
     renderModelDropdown();
   });
   modelSelect.addEventListener("keydown", (e) => {
@@ -82,6 +111,9 @@ export function initChat(ogApi) {
   window.addEventListener("click", (e) => {
     if (!modelSelect.contains(e.target)) closeDropdown();
   });
+
+  // Barra de estado: actualizar router/rama/tokens periódicamente
+  setInterval(updateStatusBar, 4000);
 
   // Adjuntar archivos
   attachBtn.addEventListener("click", () => filePicker.click());
@@ -220,7 +252,7 @@ function renderAttachments() {
     if (a.type.startsWith("image/")) {
       thumb = `<img src="${a.dataUrl}" alt="">`;
     } else {
-      thumb = `<span style="width:24px;height:24px;display:grid;place-items:center;border-radius:4px;background:var(--surface-hover);color:var(--text-muted);">📄</span>`;
+      thumb = `<span style="width:24px;height:24px;display:grid;place-items:center;border-radius:4px;background:var(--surface-hover);color:var(--text-muted);"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg></span>`;
     }
     chip.innerHTML = `${thumb}<span class="chip-name" title="${esc(a.name)}">${esc(a.name)}</span><button class="chip-remove" data-idx="${i}">×</button>`;
     attachmentsEl.appendChild(chip);
@@ -458,14 +490,22 @@ function appendAssistantText(text) {
   const content = el.querySelector(".msg-content");
   const typing = el.querySelector(".typing");
   if (typing) typing.remove();
-  content.innerHTML = markdown(content.textContent + text);
+  content.textContent = (content.textContent || "") + text;
+  content.innerHTML = markdown(content.textContent);
+  state.sessionTokensOut += Math.ceil((text || "").length / 4);
+  updateConsumption();
+  updateStatusBar();
   scrollBottom();
 }
 
 function appendAgentText(id, text) {
   const el = ensureAgentAssistant(id);
   const content = el.querySelector(".msg-content");
-  content.innerHTML = markdown(content.textContent + text);
+  content.textContent = (content.textContent || "") + text;
+  content.innerHTML = markdown(content.textContent);
+  state.sessionTokensOut += Math.ceil((text || "").length / 4);
+  updateConsumption();
+  updateStatusBar();
   scrollBottom();
 }
 
@@ -499,6 +539,7 @@ function finishStreaming(aborted, err) {
   if (err) {
     createErrorMessage(`Error: ${esc(err)}`);
   }
+  updateStatusBar();
   persistSession();
 }
 
@@ -585,24 +626,85 @@ export function setConfig(cfg) {
 
 function updateModelLabel() {
   const name = state.activeModel ? state.activeModel.name : "Modelo";
-  modelLabel.textContent = name;
+  if (modelLabel) modelLabel.textContent = name;
   updateModePill();
 }
 
 function updateModePill() {
-  modePill.textContent = state.mode;
-  modePill.className = "pill mode-pill";
-  modePill.classList.add(`mode-${state.mode.toLowerCase()}`);
+  if (modeLabelEl) modeLabelEl.textContent = state.mode;
+  if (modeSelect) modeSelect.className = "mode-select";
+}
+
+function renderModeDropdown() {
+  closeDropdown();
+  const list = document.createElement("div");
+  list.className = "model-list";
+  const modes = ["Code", "Architect", "Ask", "Debug"];
+  for (const m of modes) {
+    const item = document.createElement("div");
+    item.className = "model-item";
+    item.style.cssText = "padding:8px 10px;border-bottom:1px solid var(--border);font-size:12px;cursor:pointer;";
+    item.textContent = m;
+    if (state.mode === m) item.style.fontWeight = "700";
+    item.addEventListener("click", () => {
+      state.mode = m;
+      updateModePill();
+      closeDropdown();
+    });
+    list.appendChild(item);
+  }
+  modeSelect.appendChild(list);
+  window.addEventListener("click", function closeOnOutside(e) {
+    if (!list.contains(e.target) && e.target !== modeSelect) {
+      list.remove();
+      window.removeEventListener("click", closeOnOutside);
+    }
+  }, { once: true });
+}
+
+async function updateStatusBar() {
+  if (!sbBranch || !sbTokensIn || !sbTokensOut || !sbCost || !sbRouter) return;
+  try {
+    const res = await state.ogApi.changes.branch({ workspace: state.workspace });
+    sbBranch.textContent = (res && res.ok) ? (res.branch || "—") : "—";
+  } catch (_) { sbBranch.textContent = "—"; }
+  try {
+    const st = await state.ogApi.free.status({ tierPreference: 1 });
+    const sel = st.selected;
+    let text = "Sin llave gratuita";
+    if (sel && !sel.error) {
+      const tierText = sel.tier === 1 ? "Listo" : "Respaldo";
+      text = `T${sel.tier} ${tierText}`;
+    } else if (sel && sel.error === "NO_FREE_PROVIDER_CONFIGURED") {
+      text = "Sin llave gratuita";
+    }
+    sbRouter.textContent = text;
+    sbCost.textContent = "$0.00";
+  } catch (_) { sbRouter.textContent = "Sin llave gratuita"; }
+  sbTokensIn.textContent = state.sessionTokens.toLocaleString();
+  sbTokensOut.textContent = state.sessionTokensOut.toLocaleString();
+}
+
+function showNoFreeProviderNotice() {
+  const existing = messagesEl.querySelector(".no-free-notice");
+  if (existing) return;
+  const div = document.createElement("div");
+  div.className = "message assistant error-msg no-free-notice";
+  div.innerHTML = `<div class="msg-content"><div style="margin-bottom:8px">No hay proveedor gratuito ($0) configurado. Agrega una llave de OpenRouter, Groq o Gemini, o ejecuta Ollama localmente.</div><button class="btn btn-primary btn-sm" id="nb-configure-free">Configurar llave gratuita ($0)</button></div>`;
+  messagesEl.appendChild(div);
+  const btn = div.querySelector("#nb-configure-free");
+  btn.addEventListener("click", () => {
+    openSettings();
+  });
+  scrollBottom();
 }
 
 function updateAutoFreeUI() {
   if (!state.autoFree) {
-    autoFreeBtn.textContent = "Auto Free ▾";
     autoFreeBtn.classList.remove("active");
-    autoFreeTier.textContent = "—";
+    autoFreeTier.textContent = "T1 · —";
     autoFreeTier.style.color = "var(--text-muted)";
   } else {
-    autoFreeBtn.textContent = "Auto Free ▾";
     autoFreeBtn.classList.add("active");
     autoFreeTier.textContent = `T${state.autoFree.tier} · ${state.autoFreeTierName || state.autoFree.modelId || ""}`;
     autoFreeTier.style.color = "var(--sb-accent)";
@@ -690,7 +792,7 @@ function renderAutoFreeDropdown() {
 
   // Configurar API keys
   makeItem("Configurar API keys…", "OpenRouter, Groq, Gemini, Ollama", () => {
-    openModelManager();
+    openSettings();
     closeDropdown();
   });
 
@@ -741,18 +843,6 @@ function closeDropdown() {
   if (list) list.remove();
 }
 
-async function openModelManager() {
-  const { openModelManager: omm } = await import("./models.js");
-  omm(state.ogApi, {
-    onChange: (cfg) => {
-      state.models = cfg.models;
-      state.activeModelId = cfg.activeModelId;
-      state.activeModel = state.models.find((m) => m.id === cfg.activeModelId) || null;
-      updateModelLabel();
-    },
-  });
-}
-
 /* ============ Utilidades ============ */
 function scrollBottom() {
   const wrap = messagesWrap;
@@ -791,7 +881,7 @@ export function createPlanCard(id, planText) {
   card.dataset.id = id;
   card.innerHTML = `
     <div class="msg-content">
-      <div class="plan-header">📋 Plan generado (modo Plan)</div>
+      <div class="plan-header">Plan generado (modo Plan)</div>
       <div class="plan-body">${markdown(planText)}</div>
       <div class="plan-actions">
         <button class="btn btn-primary plan-approve" data-id="${id}">Aprobar y ejecutar</button>
@@ -810,7 +900,7 @@ export function createToolCallCard(id, toolName, args) {
   card.dataset.tool = escAttr(toolName);
   card.innerHTML = `
     <div class="msg-content">
-      <div class="tool-header">🔧 ${esc(toolName)}</div>
+      <div class="tool-header">Herramienta</div>
       <div class="tool-args">${esc(JSON.stringify(args, null, 2))}</div>
       <div class="tool-status">Ejecutando...</div>
     </div>`;
@@ -842,7 +932,7 @@ export function createToolConfirmCard(id, toolName, args) {
   card.dataset.id = id;
   card.innerHTML = `
     <div class="msg-content">
-      <div class="tool-header">⏸ Confirmar herramienta (Manual)</div>
+      <div class="tool-header">Confirmar herramienta (Manual)</div>
       <div class="tool-args"><strong>${esc(toolName)}</strong><br>${esc(JSON.stringify(args, null, 2))}</div>
       <div class="tool-actions">
         <button class="btn btn-primary tool-confirm-yes" data-id="${id}">Ejecutar</button>

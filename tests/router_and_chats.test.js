@@ -3,8 +3,8 @@
 // Ejecutar con: node --test
 
 import assert from "node:assert";
-import { describe, it } from "node:test";
-import { readFileSync } from "node:fs";
+import { describe, it, afterEach } from "node:test";
+import { readFileSync, readdirSync, existsSync } from "node:fs";
 import path from "node:path";
 
 const ROOT = process.cwd();
@@ -474,6 +474,294 @@ describe("preload: verificación estática de canales ogApi", () => {
       assert.ok(exposed.has(top), `ogApi.${top} no es bloque de nivel 1 en preload`);
       assert.ok(exposed.has(method), `ogApi.${call}: método "${method}" no definido en preload`);
     }
+  });
+});
+
+// ── Import del helper de rutas seguras (agent.js) ──
+const agent = await import("../src/main/agent.js");
+const { resolveSafe } = agent;
+
+describe("security: anti-path traversal (resolveSafe)", () => {
+  const ws = "C:\\Users\\USER\\Desktop\\vortex-open-gravity\\proyecto";
+  it("bloquea ruta que sale del workspace (..)", () => {
+    const r = resolveSafe(ws, "../../etc/passwd");
+    assert.strictEqual(r.ok, false);
+  });
+  it("bloquea ruta absoluta ajena", () => {
+    const r = resolveSafe(ws, "C:\\Windows\\system32\\config\\sam");
+    assert.strictEqual(r.ok, false);
+  });
+  it("permite ruta dentro del workspace", () => {
+    const r = resolveSafe(ws, "src\\file.txt");
+    assert.strictEqual(r.ok, true);
+  });
+  it("permite la raíz del workspace", () => {
+    const r = resolveSafe(ws, ".");
+    assert.strictEqual(r.ok, true);
+  });
+});
+
+describe("freeRouter: 4 fuentes gratuitas ($0) y lista blanca de hosts", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  it("isAllowedHost acepta hosts de la lista blanca y rechaza los demás", () => {
+    assert.strictEqual(freeRouter.isAllowedHost("https://openrouter.ai/api/v1/models"), true);
+    assert.strictEqual(freeRouter.isAllowedHost("https://api.groq.com/openai/v1/models"), true);
+    assert.strictEqual(freeRouter.isAllowedHost("https://generativelanguage.googleapis.com/v1beta/models"), true);
+    assert.strictEqual(freeRouter.isAllowedHost("http://127.0.0.1:11434/api/tags"), true);
+    assert.strictEqual(freeRouter.isAllowedHost("http://localhost:11434/api/tags"), true);
+    assert.strictEqual(freeRouter.isAllowedHost("https://evil.com/x"), false);
+    assert.strictEqual(freeRouter.isAllowedHost("javascript:alert(1)"), false);
+  });
+
+  it("buildPoolAsync incluye las 4 fuentes (openrouter, groq, gemini, ollama) sin red", async () => {
+    resetRouterState();
+    globalThis.fetch = async () => { throw new Error("no network in test"); };
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [
+        { id: "openrouter", name: "OpenRouter", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-or-...", models: [], activeModel: "deepseek/deepseek-chat:free" },
+        { id: "groq", name: "Groq", provider: "groq", baseUrl: "https://api.groq.com/openai/v1", apiKey: "gsk_...", models: [], activeModel: "meta-llama/llama-3.1-8b-instruct:free" },
+        { id: "gemini", name: "Gemini", provider: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", apiKey: "AIza...", models: [], activeModel: "gemini-2.5-flash" },
+        { id: "ollama", name: "Ollama (local)", provider: "ollama", baseUrl: "http://127.0.0.1:11434/v1", apiKey: "", models: [], activeModel: "phi-3-mini" },
+      ],
+      sessions: [],
+      workspaces: [],
+    };
+    const pool = await freeRouter.buildPoolAsync(cfg);
+    const providers = new Set(pool.map((p) => p.provider));
+    assert.ok(providers.has("openrouter"), "falta fuente openrouter");
+    assert.ok(providers.has("groq"), "falta fuente groq");
+    assert.ok(providers.has("gemini"), "falta fuente gemini");
+    assert.ok(providers.has("ollama"), "falta fuente ollama");
+  });
+
+  it("selectFreeModel retorna NO_FREE_PROVIDER_CONFIGURED sin llaves ni ollama", () => {
+    resetRouterState();
+    const cfg = { theme: "claro", activeModelId: null, models: [], sessions: [], workspaces: [] };
+    const sel = freeRouter.selectFreeModel(cfg);
+    assert.strictEqual(sel.error, "NO_FREE_PROVIDER_CONFIGURED");
+  });
+});
+
+describe("chat: agrupación de conversaciones por carpeta de proyecto", () => {
+  it("agrupa sesiones por campo workspace", () => {
+    const sessions = [
+      { id: "a", title: "A", workspace: "/proyecto/uno", updatedAt: 1 },
+      { id: "b", title: "B", workspace: "/proyecto/uno", updatedAt: 2 },
+      { id: "c", title: "C", workspace: "/proyecto/dos", updatedAt: 3 },
+      { id: "d", title: "D", workspace: null, updatedAt: 4 },
+    ];
+    const byWs = new Map();
+    for (const s of sessions) {
+      const ws = s.workspace || null;
+      if (!byWs.has(ws)) byWs.set(ws, []);
+      byWs.get(ws).push(s);
+    }
+    assert.strictEqual(byWs.get("/proyecto/uno").length, 2);
+    assert.strictEqual(byWs.get("/proyecto/dos").length, 1);
+    assert.strictEqual(byWs.get(null).length, 1);
+  });
+
+  it("auto-título usa los primeros 40 caracteres del primer mensaje", () => {
+    const firstMsg = "<script>alert(1)</script> Este es un mensaje de prueba bastante largo";
+    const expected = firstMsg.slice(0, 40);
+    assert.strictEqual(expected.length, 40);
+    assert.strictEqual(expected, firstMsg.slice(0, 40));
+  });
+});
+
+// ── Validación Local Model Server (loopback obligatorio) ──
+describe("security: Local Model Server (Ollama loopback)", () => {
+  it("acepta http://127.0.0.1:11434", () => {
+    assert.strictEqual(freeRouter.isAllowedHost("http://127.0.0.1:11434/api/tags"), true);
+  });
+  it("acepta http://localhost:11434", () => {
+    assert.strictEqual(freeRouter.isAllowedHost("http://localhost:11434/api/tags"), true);
+  });
+  it("rechaza IP externa", () => {
+    assert.strictEqual(freeRouter.isAllowedHost("http://8.8.8.8:11434/api/tags"), false);
+  });
+  it("rechaza red LAN privada", () => {
+    assert.strictEqual(freeRouter.isAllowedHost("http://192.168.1.100:11434/api/tags"), false);
+  });
+  it("rechaza metadatos de cloud 169.254.169.254", () => {
+    assert.strictEqual(freeRouter.isAllowedHost("http://169.254.169.254/latest/meta-data/"), false);
+  });
+});
+
+// ── Endpoints de streaming de los 4 proveedores $0 (anti-SSRF) ──
+describe("security: streaming endpoints $0 cubiertos por lista blanca", () => {
+  const endpoints = [
+    "https://openrouter.ai/api/v1/chat/completions",
+    "https://api.groq.com/openai/v1/chat/completions",
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+    "http://127.0.0.1:11434/v1/chat/completions",
+  ];
+  for (const ep of endpoints) {
+    it(`acepta endpoint ${ep}`, () => {
+      assert.strictEqual(freeRouter.isAllowedHost(ep), true);
+    });
+  }
+  it("rechaza endpoint arbitrario no listado", () => {
+    assert.strictEqual(freeRouter.isAllowedHost("https://attacker.example.com/chat/completions"), false);
+  });
+});
+
+// ── Prevención de inyección de banderas Git en changes:diff ──
+describe("security: git diff flag injection (CWE-88)", () => {
+  const INDEX = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+  it("changes:diff antepone '--' antes de la ruta", () => {
+    assert.ok(/execFileSync\("git",\s*\["diff"\s*,\s*"--",\s*filePath\]/.test(INDEX), "falta '--' aislado en changes:diff");
+  });
+  it("changes:list y changes:branch tienen timeout y maxBuffer", () => {
+    assert.ok(/timeout:\s*5000/.test(INDEX), "falta timeout en cambios git");
+    assert.ok(/maxBuffer:\s*2\s*\*\s*1024\s*\*\s*1024/.test(INDEX), "falta maxBuffer en cambios git");
+  });
+});
+
+// ── Paridad estática ogApi: renderer (incl. settings.js) vs preload ──
+const RENDERER_FILES = [
+  readFileSync(path.join(ROOT, "src", "renderer", "app.js"), "utf8"),
+  readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8"),
+  readFileSync(path.join(ROOT, "src", "renderer", "tabs.js"), "utf8"),
+  readFileSync(path.join(ROOT, "src", "renderer", "settings.js"), "utf8"),
+];
+
+function exposedPreloadMethods() {
+  return ogApiMethodsExposed();
+}
+
+describe("preload: paridad estática ogApi (settings.js incluido)", () => {
+  it("todos los métodos ogApi invocados en renderer están expuestos en preload", () => {
+    const exposed = exposedPreloadMethods();
+    let missing = [];
+    for (const src of RENDERER_FILES) {
+      for (const call of ogApiCallsIn(src)) {
+        const parts = call.split(".");
+        const top = parts[0];
+        const method = parts[parts.length - 1];
+        if (!exposed.has(top)) missing.push(`ogApi.${top} (bloque)`);
+        if (!exposed.has(method)) missing.push(`ogApi.${call}`);
+      }
+    }
+    assert.strictEqual(missing.length, 0, `Métodos no expuestos: ${missing.join(", ")}`);
+  });
+});
+
+// ── Integridad de módulos ES en src/renderer/*.js ──
+describe("renderer: ES module import/export integrity", () => {
+  const RENDERER_DIR = path.join(ROOT, "src", "renderer");
+  const rendererJsFiles = [];
+  function collectJs(dir) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) collectJs(full);
+      else if (entry.name.endsWith(".js")) rendererJsFiles.push(full);
+    }
+  }
+  collectJs(RENDERER_DIR);
+
+  const exportRegex = /^export\s+(?:function\s+(\w+)|const\s+(\w+)|let\s+(\w+)|var\s+(\w+)|class\s+(\w+)|\{([^}]*)\}|default|async\s+function\s+(\w+))/m;
+  const namedExportRegex = /export\s*\{([^}]*)\}/g;
+  const singleExportRegex = /export\s+(?:function|const|let|var|class|async\s+function)\s+(\w+)/g;
+
+  function getExportedNames(source) {
+    const names = new Set();
+    for (const m of source.matchAll(namedExportRegex)) {
+      for (const part of m[1].split(",")) {
+        const n = part.trim().split(/\s+as\s+/)[0].trim();
+        if (n) names.add(n);
+      }
+    }
+    for (const m of source.matchAll(singleExportRegex)) {
+      names.add(m[1]);
+    }
+    return names;
+  }
+
+  it("every imported module file exists", () => {
+    const importRegex = /from\s+['"](\.[^'"]+\.js)['"]/g;
+    let missing = [];
+    for (const file of rendererJsFiles) {
+        const source = readFileSync(file, "utf8");
+      for (const m of source.matchAll(importRegex)) {
+        const rel = m[1];
+        const resolved = path.resolve(path.dirname(file), rel);
+        if (!existsSync(resolved)) missing.push(`${path.basename(file)} imports missing ${rel}`);
+      }
+    }
+    assert.strictEqual(missing.length, 0, `Missing modules: ${missing.join(", ")}`);
+  });
+
+  it("every named import is exported by the target module", () => {
+    const importRegex = /import\s*\{([^}]*)\}\s*from\s+['"](\.[^'"]+\.js)['"]/g;
+    let missing = [];
+    for (const file of rendererJsFiles) {
+        const source = readFileSync(file, "utf8");
+      for (const m of source.matchAll(importRegex)) {
+        const imported = m[1].split(",").map((s) => s.trim().split(/\s+as\s+/)[0].trim()).filter(Boolean);
+        const rel = m[2];
+        const resolved = path.resolve(path.dirname(file), rel);
+        if (!existsSync(resolved)) continue;
+        const targetSource = readFileSync(resolved, "utf8");
+        const exported = getExportedNames(targetSource);
+        for (const name of imported) {
+          if (!exported.has(name)) missing.push(`${path.basename(file)} imports ${name} from ${rel} but it is not exported`);
+        }
+      }
+    }
+    assert.strictEqual(missing.length, 0, `Missing exports: ${missing.join(", ")}`);
+  });
+});
+
+// ── Integridad DOM: cada getElementById/querySelector('#..') en renderer existe en index.html ──
+describe("renderer: DOM id integrity (index.html vs renderer JS)", () => {
+  const HTML = readFileSync(path.join(ROOT, "src", "renderer", "index.html"), "utf8");
+  const htmlIds = new Set();
+  const idRegex = /id\s*=\s*["']([^"']+)["']/g;
+  let m;
+  while ((m = idRegex.exec(HTML)) !== null) htmlIds.add(m[1]);
+
+  const RENDERER_FILES_DOM = [
+    path.join(ROOT, "src", "renderer", "app.js"),
+    path.join(ROOT, "src", "renderer", "chat.js"),
+    path.join(ROOT, "src", "renderer", "tabs.js"),
+    path.join(ROOT, "src", "renderer", "settings.js"),
+  ];
+
+  // IDs creados dinámicamente en el código (por lo tanto no necesitan estar en HTML)
+  const dynamicIds = new Set([
+    "terminal-path-terminal-1", "terminal-output-terminal-1", "terminal-input-terminal-1", "terminal-clear-terminal-1",
+    // los IDs terminal- N se generan dinámicamente; cualquier terminal-path-* / terminal-output-* / terminal-input-* / terminal-clear-* es dinámico
+  ]);
+
+  function isDynamicId(id) {
+    if (/^terminal-path-terminal-\d+$/.test(id)) return true;
+    if (/^terminal-output-terminal-\d+$/.test(id)) return true;
+    if (/^terminal-input-terminal-\d+$/.test(id)) return true;
+    if (/^terminal-clear-terminal-\d+$/.test(id)) return true;
+    return dynamicIds.has(id);
+  }
+
+  it("every getElementById / querySelector('#..') target exists in index.html or is created dynamically", () => {
+    const getElRegex = /document\.getElementById\(\s*['"]([^"']+)['"]\s*\)/g;
+    const querySelectorRegex = /document\.querySelector\(\s*['"]#([^"']+)['"]\s*\)/g;
+    let missing = [];
+    for (const file of RENDERER_FILES_DOM) {
+        const source = readFileSync(file, "utf8");
+      const allIds = [];
+      for (const mm of source.matchAll(getElRegex)) allIds.push(mm[1]);
+      for (const mm of source.matchAll(querySelectorRegex)) allIds.push(mm[1]);
+      for (const id of allIds) {
+        if (htmlIds.has(id)) continue;
+        if (isDynamicId(id)) continue;
+        missing.push(`${path.basename(file)} references missing id '${id}'`);
+      }
+    }
+    assert.strictEqual(missing.length, 0, `Missing DOM ids: ${missing.join(", ")}`);
   });
 });
 

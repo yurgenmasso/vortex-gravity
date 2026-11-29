@@ -1,17 +1,15 @@
-import { initChat, setConfig, loadSession, newSession, createErrorMessage, exportSessionMd, copySessionSummary } from "./chat.js";
-import { openModelManager } from "./models.js";
-import { initTabs, switchToTab } from "./tabs.js";
+import { initChat, setConfig, loadSession, newSession, createErrorMessage, exportSessionMd, copySessionSummary, refreshSessionList } from "./chat.js";
+import { initTabs, switchToTab, addTab, getTabs, getActiveTab, setActiveWorkspace, addTerminalTabExported } from "./tabs.js";
+import { openSettings, init as initSettings } from "./settings.js";
 
 const ogApi = window.ogApi;
 
 const $ = (id) => document.getElementById(id);
 const sidebar = $("sidebar");
 const settingsBtn = $("sb-settings");
-const newSessionBtn = $("new-session");
 const wsAdd = $("ws-add");
-const wsChip = $("ws-chip");
-const sessionList = $("session-list");
-const modelConfigBtn = $("cb-model-config");
+const projectsSearch = $("sb-projects-search");
+const projectsList = $("projects-list");
 const updateBar = $("update-bar");
 const updateMsg = $("update-msg");
 const updateDescBtn = $("update-desc");
@@ -32,42 +30,82 @@ const deleteStatus = $("delete-status");
 const deleteCancel = $("delete-cancel");
 const deleteConfirm = $("delete-confirm");
 
-// Menú contextual de sesión
-let sessionMenuEl = null;
-
 let config = null;
 let sessions = [];
+let workspaces = [];
+let activeWorkspace = null;
 let pendingRenameId = null;
 let pendingDeleteId = null;
+let sessionMenuEl = null;
+let searchQuery = "";
 
-window._refreshSessions = renderSessionList;
+window._refreshSessions = renderSidebar;
+
+// Captura global de errores del renderer (no imprime secretos ni contenido de mensajes)
+window.addEventListener("error", (e) => {
+  try { console.error("[RENDERER ERROR]", e.message || String(e), e.filename || "", e.lineno || ""); } catch (_) {}
+});
+window.addEventListener("unhandledrejection", (e) => {
+  try { console.error("[RENDERER UNHANDLED]", String(e.reason || e)); } catch (_) {}
+});
 
 async function boot() {
   try {
     config = await ogApi.config.get();
   } catch (e) {
-    config = { theme: "claro", activeModelId: null, models: [], sessions: [] };
+    config = { theme: "claro", activeModelId: null, models: [], sessions: [], workspaces: [] };
   }
 
   applyTheme(config.theme || "claro");
-  setConfig(config);
+  try { setConfig(config); } catch (_) {}
 
   initTabs();
 
+  await loadWorkspaces();
   await loadSessions();
 
-  settingsBtn?.addEventListener("click", () => openModelManager(ogApi, onConfigChange));
-  modelConfigBtn?.addEventListener("click", () => openModelManager(ogApi, onConfigChange));
-  newSessionBtn?.addEventListener("click", () => createNewChat());
-  wsAdd?.addEventListener("click", async () => {
-    const path = await ogApi.workspace.open();
-    if (path) {
-      wsChip.textContent = path.split(/[\\/]/).pop();
-      wsChip.title = path;
+  settingsBtn?.addEventListener("click", () => openSettings());
+  initSettings();
+
+  // Atajos de teclado
+  window.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.key === ",") {
+      e.preventDefault(); openSettings();
+    }
+    if (e.ctrlKey && e.shiftKey && e.key === "T") {
+      e.preventDefault();
+      addTerminalTabExported();
+    }
+    if (e.ctrlKey && e.key === "n") {
+      e.preventDefault();
+      createNewChat(activeWorkspace || null);
+    }
+    if (e.ctrlKey && e.key === "k") {
+      e.preventDefault();
+      const search = $("sb-projects-search");
+      if (search) { search.focus(); search.select(); }
     }
   });
 
-  initChat(ogApi);
+  wsAdd?.addEventListener("click", async () => {
+    const res = await ogApi.workspace.add();
+    if (res) {
+      activeWorkspace = res.path;
+      await ogApi.workspace.setActive({ path: res.path });
+      setActiveWorkspace(res.path);
+      await loadWorkspaces();
+      await loadSessions();
+      renderSidebar();
+      switchToTab("agent");
+    }
+  });
+
+  projectsSearch?.addEventListener("input", (e) => {
+    searchQuery = (e.target.value || "").toLowerCase().trim();
+    renderSidebar();
+  });
+
+  try { initChat(ogApi); } catch (_) {}
 
   ;(async () => {
     try {
@@ -87,15 +125,216 @@ async function boot() {
   setupDialogs();
   setupSessionMenuGlobal();
 
-  if (config.sessions && config.sessions[0]) {
-    const sess = await ogApi.session.get(config.sessions[0].id);
-    if (sess) loadSession(sess);
-  }
-
-  renderSessionList();
+  try { renderSidebar(); } catch (_) {}
 }
 
-async function createNewChat() {
+async function loadWorkspaces() {
+  try {
+    workspaces = await ogApi.workspace.list();
+  } catch (e) {
+    workspaces = [];
+  }
+}
+
+async function loadSessions() {
+  try {
+    sessions = await ogApi.session.list();
+  } catch (e) {
+    sessions = [];
+  }
+}
+
+function matchesQuery(text) {
+  if (!searchQuery) return true;
+  const t = String(text || "").toLowerCase();
+  return t.includes(searchQuery);
+}
+
+function sessionBelongsToWorkspace(session, wsPath) {
+  return (session.workspace || null) === (wsPath || null);
+}
+
+function renderSidebar() {
+  projectsList.innerHTML = "";
+
+  const query = searchQuery;
+  const visibleWorkspaces = workspaces.filter((w) => matchesQuery(w.name));
+
+  if (visibleWorkspaces.length === 0 && sessions.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "session-empty";
+    empty.textContent = "Sin proyectos ni chats";
+    projectsList.appendChild(empty);
+    return;
+  }
+
+  // Agrupar sesiones por workspace
+  const byWs = new Map();
+  const orphanSessions = [];
+  for (const s of sessions) {
+    const ws = s.workspace || null;
+    if (!matchesQuery(s.title)) continue;
+    if (ws && visibleWorkspaces.some((w) => w.path === ws)) {
+      if (!byWs.has(ws)) byWs.set(ws, []);
+      byWs.get(ws).push(s);
+    } else {
+      orphanSessions.push(s);
+    }
+  }
+
+  // Ordenar sesiones más recientes primero
+  const sortSessions = (arr) => arr.slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+  // Renderizar proyectos (workspaces)
+  for (const w of visibleWorkspaces) {
+    const projectEl = document.createElement("div");
+    projectEl.className = "project";
+    projectEl.dataset.wsId = w.id;
+    projectEl.dataset.wsPath = w.path;
+
+    const head = document.createElement("div");
+    head.className = "project-head";
+    head.title = w.path;
+
+    const name = document.createElement("div");
+    name.className = "project-name";
+    name.textContent = w.name;
+    head.appendChild(name);
+
+    const btnAdd = document.createElement("button");
+    btnAdd.className = "project-btn-add";
+    btnAdd.type = "button";
+    btnAdd.title = "Nueva conversación en este proyecto";
+    btnAdd.textContent = "+";
+    btnAdd.addEventListener("click", (e) => {
+      e.stopPropagation();
+      createNewChat(w.path);
+    });
+    head.appendChild(btnAdd);
+
+    const menu = document.createElement("button");
+    menu.className = "project-menu";
+    menu.type = "button";
+    menu.title = "Más opciones del proyecto";
+    menu.textContent = "⋮";
+    menu.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openProjectMenu(w, menu);
+    });
+    head.appendChild(menu);
+
+    const sessionsEl = document.createElement("div");
+    sessionsEl.className = "project-sessions";
+    const projSessions = sortSessions(byWs.get(w.path) || []);
+    if (projSessions.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "session-empty";
+      empty.textContent = "Sin conversaciones";
+      sessionsEl.appendChild(empty);
+    } else {
+      for (const s of projSessions) {
+        sessionsEl.appendChild(renderSessionItem(s, w.path));
+      }
+    }
+
+    projectEl.appendChild(head);
+    projectEl.appendChild(sessionsEl);
+
+    // Clic en el proyecto: fija workspace y alterna colapso
+    head.addEventListener("click", async () => {
+      activeWorkspace = w.path;
+      await ogApi.workspace.setActive({ path: w.path });
+      setActiveWorkspace(w.path);
+      projectEl.classList.toggle("project-collapsed");
+      switchToTab("agent");
+    });
+
+    projectsList.appendChild(projectEl);
+  }
+
+  // Sesiones sin proyecto (huérfanas) bajo "Sin proyecto"
+  const visibleOrphans = orphanSessions.filter((s) => matchesQuery(s.title));
+  if (visibleOrphans.length > 0) {
+    const projectEl = document.createElement("div");
+    projectEl.className = "project";
+    projectEl.dataset.wsPath = null;
+
+    const head = document.createElement("div");
+    head.className = "project-head";
+
+    const name = document.createElement("div");
+    name.className = "project-name";
+    name.textContent = "Sin proyecto";
+    head.appendChild(name);
+
+    const menu = document.createElement("button");
+    menu.className = "project-menu";
+    menu.type = "button";
+    menu.title = "Más opciones";
+    menu.textContent = "⋮";
+    head.appendChild(menu);
+
+    const sessionsEl = document.createElement("div");
+    sessionsEl.className = "project-sessions";
+    for (const s of sortSessions(visibleOrphans)) {
+      sessionsEl.appendChild(renderSessionItem(s, null));
+    }
+
+    projectEl.appendChild(head);
+    projectEl.appendChild(sessionsEl);
+    projectsList.appendChild(projectEl);
+  }
+}
+
+function renderSessionItem(s, wsPath) {
+  const item = document.createElement("div");
+  item.className = "session-item project-session";
+  item.dataset.id = s.id;
+  item.dataset.wsPath = String(wsPath || null);
+
+  const dot = document.createElement("div");
+  dot.className = "s-dot";
+  item.appendChild(dot);
+
+  const title = document.createElement("div");
+  title.className = "s-title";
+  title.textContent = escText(s.title || "Sin título");
+  item.appendChild(title);
+
+  const time = document.createElement("div");
+  time.className = "s-time";
+  time.textContent = new Date(s.updatedAt || 0).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+  item.appendChild(time);
+
+  const menu = document.createElement("button");
+  menu.className = "session-menu";
+  menu.type = "button";
+  menu.title = "Más opciones";
+  menu.textContent = "⋮";
+  menu.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openSessionMenu(s.id, s.title, menu, wsPath);
+  });
+  item.appendChild(menu);
+
+    item.addEventListener("click", async () => {
+      closeSessionMenu();
+      const sess = await ogApi.session.get(s.id);
+      if (sess) {
+        activeWorkspace = sess.workspace || null;
+        setActiveWorkspace(sess.workspace || null);
+        if (activeWorkspace) {
+          await ogApi.workspace.setActive({ path: activeWorkspace });
+        }
+        loadSession(sess);
+        switchToTab("agent");
+      }
+    });
+
+  return item;
+}
+
+async function createNewChat(workspacePath) {
   const id = crypto.randomUUID();
   const now = Date.now();
   const session = {
@@ -103,11 +342,13 @@ async function createNewChat() {
     title: "Nuevo chat",
     updatedAt: now,
     messages: [],
-    workspace: null,
+    workspace: workspacePath || null,
   };
   const res = await ogApi.session.save(session);
   const newId = res.id || id;
+  await loadWorkspaces();
   await loadSessions();
+  renderSidebar();
   const sess = await ogApi.session.get(newId);
   if (sess) loadSession(sess);
   switchToTab("agent");
@@ -121,11 +362,6 @@ function onConfigChange(cfg) {
 
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme || "claro";
-}
-
-async function loadSessions() {
-  sessions = await ogApi.session.list();
-  renderSessionList();
 }
 
 function escHtml(s) {
@@ -143,7 +379,47 @@ function closeSessionMenu() {
   }
 }
 
-function openSessionMenu(id, title, anchorBtn) {
+function openProjectMenu(w, anchorBtn) {
+  closeSessionMenu();
+  const rect = anchorBtn.getBoundingClientRect();
+  const menu = document.createElement("div");
+  sessionMenuEl = menu;
+  menu.className = "session-menu-panel";
+  menu.style.cssText = `position:fixed;top:${rect.bottom + 4}px;left:${Math.max(0, rect.left - 20)}px;min-width:200px;background:var(--surface);border:var(--border-width) solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow-lg);z-index:200;font-size:13px;`;
+
+  const makeItem = (label, onClick) => {
+    const item = document.createElement("div");
+    item.style.cssText = "padding:8px 12px;cursor:pointer;color:var(--text);";
+    item.textContent = label;
+    item.addEventListener("mouseenter", () => { item.style.background = "var(--surface-hover)"; });
+    item.addEventListener("mouseleave", () => { item.style.background = "transparent"; });
+    item.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeSessionMenu();
+      onClick();
+    });
+    menu.appendChild(item);
+  };
+
+  makeItem("Quitar de la lista (no borra archivos)", async () => {
+    await ogApi.workspace.remove({ id: w.id });
+    await loadWorkspaces();
+    await loadSessions();
+    renderSidebar();
+  });
+
+  document.body.appendChild(menu);
+
+  const removeOnOutside = (e) => {
+    if (!menu.contains(e.target)) {
+      closeSessionMenu();
+      window.removeEventListener("click", removeOnOutside);
+    }
+  };
+  window.addEventListener("click", removeOnOutside);
+}
+
+function openSessionMenu(id, title, anchorBtn, wsPath) {
   closeSessionMenu();
   const rect = anchorBtn.getBoundingClientRect();
   const menu = document.createElement("div");
@@ -214,7 +490,8 @@ async function saveRename() {
     const res = await ogApi.session.rename({ id: pendingRenameId, title });
     if (res.ok) {
       closeRenameModal();
-      renderSessionList();
+      await loadSessions();
+      renderSidebar();
       const tb = $("tb-title");
       if (tb) tb.textContent = res.title;
     } else {
@@ -246,11 +523,12 @@ async function doDelete() {
     if (res.ok) {
       closeDeleteModal();
       await loadSessions();
+      renderSidebar();
       const tb = $("tb-title");
-      if (tb && sessions.length === 0) {
-        tb.textContent = "Sin sesión";
+      if (tb) {
+        const active = document.querySelector(".session-item.active");
+        if (!active) tb.textContent = "Sin sesión";
       }
-      renderSessionList();
     } else {
       deleteStatus.textContent = res.error || "Error al eliminar";
       deleteStatus.className = "form-status err";
@@ -288,59 +566,6 @@ function setupSessionMenuGlobal() {
       closeSessionMenu();
     }
   });
-}
-
-async function renderSessionList() {
-  sessionList.innerHTML = "";
-  const list = await ogApi.session.list();
-  sessions = list;
-  if (!list.length) {
-    const empty = document.createElement("div");
-    empty.style.padding = "8px 10px";
-    empty.style.fontSize = "12px";
-    empty.style.color = "var(--text-muted)";
-    empty.textContent = "Sin chats guardados";
-    sessionList.appendChild(empty);
-    return;
-  }
-  for (const s of list) {
-    const item = document.createElement("div");
-    item.className = "session-item";
-    item.dataset.id = s.id;
-
-    const dot = document.createElement("div");
-    dot.className = "s-dot";
-    item.appendChild(dot);
-
-    const title = document.createElement("div");
-    title.className = "s-title";
-    title.textContent = escText(s.title);
-    item.appendChild(title);
-
-    const time = document.createElement("div");
-    time.className = "s-time";
-    time.textContent = new Date(s.updatedAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
-    item.appendChild(time);
-
-    const menu = document.createElement("button");
-    menu.className = "session-menu";
-    menu.type = "button";
-    menu.title = "Más opciones";
-    menu.textContent = "⋮";
-    menu.addEventListener("click", (e) => {
-      e.stopPropagation();
-      openSessionMenu(s.id, s.title, menu);
-    });
-    item.appendChild(menu);
-
-    item.addEventListener("click", async () => {
-      closeSessionMenu();
-      const sess = await ogApi.session.get(s.id);
-      if (sess) loadSession(sess);
-    });
-
-    sessionList.appendChild(item);
-  }
 }
 
 async function checkForUpdates() {

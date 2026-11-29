@@ -1,8 +1,9 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
-<meta charset="UTF-8">
+<meta charset="UTF8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src 'self' https: http: ws: wss:;">
 <title>VORTEX Gravity</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -26,25 +27,26 @@
         </div>
       </div>
 
-      <div class="new-chat-wrap">
-        <button class="btn btn-primary new-session" id="new-session">+ Nuevo chat</button>
-      </div>
-
-      <div class="sidebar-scroll">
-        <div class="section">
-          <div class="section-head">Proyecto</div>
-          <button class="btn btn-ghost" id="ws-add">Abrir carpeta</button>
-          <div class="ws-chip" id="ws-chip">Sin carpeta</div>
+      <div class="sidebar-section">
+        <div class="section-head">
+          <span>Proyectos</span>
+          <button class="iconbtn btn-sm" id="ws-add" title="Abrir carpeta como proyecto">+</button>
         </div>
-
-        <div class="section">
-          <div class="section-head">Chats</div>
-          <div class="session-list" id="session-list"></div>
+        <div class="projects-search-wrap">
+          <input type="text" class="projects-search" id="sb-projects-search" placeholder="Buscar...">
+        </div>
+        <div class="projects-list" id="projects-list">
+          <!-- Proyectos y conversaciones renderizados por app.js -->
         </div>
       </div>
 
       <div class="sidebar-foot">
-        <button class="iconbtn" id="sb-settings" title="Configuración / Modelos">⚙</button>
+        <div class="sidebar-profile">
+          <div class="profile-name">Vortex Core</div>
+          <button class="iconbtn" id="sb-settings" title="Configuración / Modelos">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 14.18a1.65 1.65 0 0 0-1-1.51 2 2 0 0 1-2.83 0l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82-.33h.09A1.65 1.65 0 0 0 19.4 15"/></svg>
+          </button>
+        </div>
       </div>
     </aside>
 
@@ -56,8 +58,37 @@
         <div class="topbar-tabs" id="topbar-tabs">
           <!-- Pestañas renderizadas dinámicamente por tabs.js -->
         </div>
-        <button class="tab-new" id="tab-new" title="Nueva pestaña de terminal">+</button>
+        <button class="tab-new" id="tab-new" title="Nueva pestaña / vista">+</button>
       </header>
+
+      <!-- Menú desplegable de 6 vistas (oculto por defecto) -->
+      <div class="tab-menu" id="tab-menu" style="display:none;">
+        <div class="tab-menu-head">Agregar vista</div>
+        <button class="tab-menu-item" data-view="agent" type="button">
+          <span class="tab-menu-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/></svg></span>
+          <span class="tab-menu-label">Agent</span>
+        </button>
+        <button class="tab-menu-item" data-view="terminal" type="button">
+          <span class="tab-menu-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><polyline points="20 17 14 11 20 5"/></svg></span>
+          <span class="tab-menu-label">Terminal</span>
+        </button>
+        <button class="tab-menu-item" data-view="changes" type="button">
+          <span class="tab-menu-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="10 20 7 14 15 8 9 2"/></svg></span>
+          <span class="tab-menu-label">Changes</span>
+        </button>
+        <button class="tab-menu-item" data-view="notebook" type="button">
+          <span class="tab-menu-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/></svg></span>
+          <span class="tab-menu-label">Notebook</span>
+        </button>
+        <button class="tab-menu-item" data-view="browser" type="button">
+          <span class="tab-menu-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a10 10 0 0 0-9 10c0 2.8 1.2 5.4 3 7.2"/></svg></span>
+          <span class="tab-menu-label">Browser</span>
+        </button>
+        <button class="tab-menu-item" data-view="files" type="button">
+          <span class="tab-menu-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg></span>
+          <span class="tab-menu-label">Files</span>
+        </button>
+      </div>
 
       <!-- Paneles de pestañas (uno visible a la vez) -->
       <div class="tab-panels" id="tab-panels">
@@ -80,16 +111,19 @@
               <div class="composer-bar">
                 <div class="cb-left">
                   <button class="iconbtn" id="cb-attach" title="Adjuntar archivos e imágenes">+</button>
-                  <div class="pill mode-pill" id="cb-mode">Ask</div>
-                  <div class="model-select" id="cb-model">
-                    <span class="model-label" id="cb-model-label">Modelo</span>
-                    <button class="dropdown-btn" id="cb-model-btn" title="Seleccionar modelo">&blacktriangledown;</button>
-                    <button class="config-model" id="cb-model-config">Configurar API keys...</button>
+                  <div class="mode-select" id="cb-mode">
+                    <span class="mode-label" id="cb-mode-label">Ask</span>
+                    <button class="dropdown-btn" id="cb-mode-btn" title="Modo de conversación">&blacktriangledown;</button>
                   </div>
-                  <div class="pill autofree-pill" id="cb-autofree" title="Auto Free (modelos $0) con recuperación T1→T2→T3">Auto Free ▾</div>
-                  <span class="autofree-tier" id="cb-autofree-tier">—</span>
+                  <div class="autofree-select" id="cb-autofree" title="Auto Free (modelos $0) con recuperación T1→T2→T3">
+                    <span class="autofree-label">Auto Free ▾</span>
+                    <span class="autofree-tier" id="cb-autofree-tier">T1 · —</span>
+                  </div>
                 </div>
                 <div class="cb-right">
+                  <div class="auto-select" id="cb-auto" title="Router automático">
+                    <span class="auto-label">Auto ▾</span>
+                  </div>
                   <div class="consumption-wrap" id="cb-consumption" title="Consumo de tokens de la sesión (estimado)">
                     <svg class="consumption-ring" width="28" height="28" viewBox="0 0 32 32">
                       <circle class="consumption-bg" cx="16" cy="16" r="12" stroke="var(--border)" stroke-width="3" fill="none"></circle>
@@ -97,11 +131,26 @@
                     </svg>
                     <span class="consumption-text" id="cb-consumption-text">0/0</span>
                   </div>
-                  <button class="iconbtn" id="cb-mic" title="Dictado por voz">🎤</button>
+                  <button class="iconbtn" id="cb-mic" title="Dictado por voz">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 21s3 0 7-2 7 2 7 2V5s-3 0-7-2-7 2-7 2z"/><path d="M9 11s1 1 2 1 2-1 2-1"/><path d="M12 17s1 1 2 1 2-1 2-1"/></svg>
+                  </button>
                   <button class="send" id="cb-send" title="Enviar">▶</button>
                 </div>
               </div>
               <textarea id="composer-input" placeholder="Escribe un mensaje..."></textarea>
+            </div>
+          </div>
+          <!-- Barra de estado inferior (28px) -->
+          <div class="status-bar" id="status-bar">
+            <div class="status-left">
+              <span class="status-chip">Local</span>
+              <span class="status-branch" id="sb-branch">—</span>
+            </div>
+            <div class="status-right">
+              <span class="status-tokens"><span class="tok-label">↑</span><span class="tok-val" id="sb-tokens-in">0</span></span>
+              <span class="status-tokens"><span class="tok-label">↓</span><span class="tok-val" id="sb-tokens-out">0</span></span>
+              <span class="status-cost" id="sb-cost">$0.00</span>
+              <span class="status-router" id="sb-router-status">Sin llave gratuita</span>
             </div>
           </div>
         </div>
@@ -114,7 +163,7 @@
                 <input type="text" class="files-filter" placeholder="Buscar archivos...">
               </div>
               <div class="files-tree" id="files-tree"></div>
-              <div class="files-empty" id="files-empty" style="display:none;">Abre una carpeta para ver los archivos.</div>
+              <div class="files-empty" id="files-empty" style="display:none;">Abre un proyecto para ver los archivos.</div>
             </div>
             <div class="files-editor-panel">
               <div class="files-tabs-bar" id="files-tabs-bar"></div>
@@ -130,7 +179,7 @@
         <div class="tab-panel tab-changes" id="panel-changes">
           <div class="changes-panel">
             <div class="changes-toolbar">
-              <div class="changes-title">Cambios en el workspace</div>
+              <div class="changes-title">Cambios en el proyecto</div>
             </div>
             <div class="changes-list" id="changes-list"></div>
             <div class="changes-diff">
@@ -171,6 +220,22 @@
               <input type="text" class="browser-url" id="browser-url" placeholder="https://...">
             </div>
             <webview id="browser-webview" src="about:blank" style="flex:1;"></webview>
+          </div>
+        </div>
+
+        <!-- Panel Notebook -->
+        <div class="tab-panel tab-notebook" id="panel-notebook">
+          <div class="notebook-panel">
+            <div class="notebook-toolbar">
+              <div class="notebook-path" id="notebook-path">Sin proyecto</div>
+              <div class="notebook-actions">
+                <button class="iconbtn btn-sm" id="nb-new-cell" title="Nueva celda Markdown">+</button>
+                <button class="iconbtn btn-sm" id="nb-run" title="Ejecutar celda (solo tras confirmar)">▶</button>
+              </div>
+            </div>
+            <div class="notebook-cells" id="notebook-cells">
+              <div class="notebook-empty">Abre un proyecto y crea una celda de notas.</div>
+            </div>
           </div>
         </div>
       </div>
@@ -307,6 +372,25 @@
       </div>
       <div class="modal-foot">
         <button class="btn btn-ghost" id="mb-done">Listo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Configuración completa (2 columnas) -->
+  <div class="modal" id="settings-modal">
+    <div class="modal-backdrop" id="settings-backdrop"></div>
+    <div class="settings-panel">
+      <div class="settings-nav">
+        <button class="iconbtn btn-sm" id="settings-back" title="Volver a la app">← Volver a la app</button>
+        <div class="settings-brand">Configuración</div>
+        <input type="text" class="settings-search" id="settings-search" placeholder="Buscar configuración...">
+        <div class="settings-sections" id="settings-sections"></div>
+      </div>
+      <div class="settings-detail">
+        <div class="settings-detail-header">
+          <h2 id="settings-detail-title">Selecciona una sección</h2>
+        </div>
+        <div class="settings-detail-body" id="settings-detail-body"></div>
       </div>
     </div>
   </div>

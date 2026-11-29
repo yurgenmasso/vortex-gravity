@@ -6,6 +6,7 @@ const { URL } = require("node:url");
 
 const { TOOLS, MAX_ITERATIONS, executeTool, xmlFallbackSystemPrompt, resolveSafe } = require("./agent");
 const freeRouter = require("./freeRouter");
+const { isAllowedHost } = freeRouter;
 
 const USER_DATA = app.getPath("userData");
 const CONFIG_PATH = path.join(USER_DATA, "config.json");
@@ -114,6 +115,7 @@ function defaultConfig() {
       },
     ],
     sessions: [],
+    workspaces: [],
   };
 }
 
@@ -214,22 +216,22 @@ function createWindow() {
       const t1 = await win.webContents.executeJavaScript("typeof window.ogApi === 'object' && window.ogApi !== null");
       check("ogApi", t1 === true);
 
-      // 2. Clic en + Nuevo chat → se agrega un chat al sidebar
+      // 2. Clic en + (proyecto) → se agrega un proyecto/chat al sidebar
       await win.webContents.executeJavaScript(`
         (() => {
-          const btn = document.getElementById('new-session');
-          if (!btn) throw new Error('new-session not found');
+          const btn = document.getElementById('ws-add');
+          if (!btn) throw new Error('ws-add not found');
           btn.click();
         })();
       `);
       await new Promise((r) => setTimeout(r, 800));
       const t2 = await win.webContents.executeJavaScript(`
         (() => {
-          const list = document.getElementById('session-list');
+          const list = document.getElementById('projects-list');
           return !!list && list.children.length > 0;
         })();
       `);
-      check("nuevo chat", t2 === true);
+      check("nuevo chat/proyecto", t2 === true);
 
       // 3. Clic en Configuración → modal visible
       await win.webContents.executeJavaScript(`
@@ -474,6 +476,11 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
   (async () => {
     try {
       const url = new URL("/chat/completions", baseUrl || "http://localhost:11434/v1").toString();
+      if (!isAllowedHost(url)) {
+        sender.send("chat:error", id, "Host no permitido en lista blanca (anti-SSRF)");
+        streams.delete(id);
+        return;
+      }
       const headers = {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
@@ -487,6 +494,7 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
         headers,
         body: JSON.stringify(body),
         signal: controller.signal,
+        redirect: "error",
       });
       if (!res.ok) {
         const txt = await res.text();
@@ -547,6 +555,9 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
 
 async function attemptFreeStream(sender, id, model, baseUrl, apiKey, messages, controller) {
   const url = new URL("/chat/completions", baseUrl || "http://localhost:11434/v1").toString();
+  if (!isAllowedHost(url)) {
+    return { ok: false, error: "Host no permitido en lista blanca (anti-SSRF)", retryable: false };
+  }
   const headers = {
     "Content-Type": "application/json",
     Accept: "text/event-stream",
@@ -557,7 +568,7 @@ async function attemptFreeStream(sender, id, model, baseUrl, apiKey, messages, c
 
   let res;
   try {
-    res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal });
+    res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal, redirect: "error" });
   } catch (e) {
     return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
   }
@@ -1011,6 +1022,54 @@ ipcMain.handle("workspace:open", async () => {
   return currentWorkspace;
 });
 
+// ---------- IPC: workspaces (proyectos del sidebar) ----------
+ipcMain.handle("workspace:list", () => {
+  const cfg = readConfig();
+  const wsList = (cfg.workspaces || []).map((w) => ({
+    id: w.id,
+    name: w.name,
+    path: w.path,
+    active: currentWorkspace === w.path,
+  }));
+  return wsList;
+});
+
+ipcMain.handle("workspace:add", async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ["openDirectory", "createDirectory"],
+    title: "Abrir carpeta como proyecto",
+  });
+  if (result.canceled) return null;
+  const wsPath = result.filePaths[0];
+  const wsName = wsPath.split(/[\\/]/).filter(Boolean).pop() || wsPath;
+  const wsId = `ws-${makeId()}`;
+  currentWorkspace = wsPath;
+  const cfg = readConfig();
+  cfg.workspaces = cfg.workspaces || [];
+  if (!cfg.workspaces.some((w) => w.path === wsPath)) {
+    cfg.workspaces.push({ id: wsId, name: wsName, path: wsPath });
+  } else {
+    cfg.workspaces = cfg.workspaces.map((w) => (w.path === wsPath ? { ...w, name: wsName, active: true } : w));
+  }
+  writeConfig(cfg);
+  return { id: wsId, name: wsName, path: wsPath, active: true };
+});
+
+ipcMain.handle("workspace:remove", (_, { id }) => {
+  const cfg = readConfig();
+  cfg.workspaces = (cfg.workspaces || []).filter((w) => w.id !== id);
+  if (currentWorkspace && !(cfg.workspaces || []).some((w) => w.path === currentWorkspace)) {
+    currentWorkspace = null;
+  }
+  writeConfig(cfg);
+  return { ok: true };
+});
+
+ipcMain.handle("workspace:setActive", (_, { path: wsPath }) => {
+  currentWorkspace = wsPath || null;
+  return { ok: true, activeWorkspace: currentWorkspace };
+});
+
 // ---------- IPC: controles de ventana ----------
 ipcMain.handle("window:minimize", () => mainWindow && mainWindow.minimize());
 ipcMain.handle("window:maximize", () => {
@@ -1213,16 +1272,26 @@ ipcMain.handle("terminal:read", (_, { id }) => {
 ipcMain.handle("changes:list", (_, workspace) => {
   const ws = workspace || currentWorkspace;
   if (!ws) return { ok: false, error: "Sin workspace" };
-  const tree = walkDir(ws, ".");
-  const files = [];
-  function collect(nodes) {
-    for (const n of nodes) {
-      if (n.type === "file") files.push(n.path);
-      if (n.children) collect(n.children);
+  try {
+    const out = execFileSync("git", ["status", "--porcelain"], { cwd: ws, encoding: "utf8", timeout: 5000, maxBuffer: 2 * 1024 * 1024 });
+    const files = [];
+    for (const line of String(out).split("\n")) {
+      if (!line.trim()) continue;
+      const statusXY = line.slice(0, 2);
+      let filePath = line.slice(3);
+      // Manejo de renombrados: "R  old -> new"
+      if (statusXY.trim() === "R" && filePath.includes(" -> ")) {
+        filePath = filePath.split(" -> ").pop().trim();
+      }
+      if (filePath.startsWith('"')) {
+        try { filePath = JSON.parse(filePath); } catch (_) {}
+      }
+      files.push({ path: filePath, status: statusXY.trim() });
     }
+    return { ok: true, files };
+  } catch (e) {
+    return { ok: false, error: e.message };
   }
-  collect(tree);
-  return { ok: true, files };
 });
 
 ipcMain.handle("changes:diff", async (_, { workspace, filePath }) => {
@@ -1232,9 +1301,183 @@ ipcMain.handle("changes:diff", async (_, { workspace, filePath }) => {
   if (!safe.ok) return { ok: false, error: "Ruta fuera del workspace" };
   try {
     let diff = "";
-    try { diff = execFileSync("git", ["diff", "--", filePath], { cwd: ws, encoding: "utf8" }); }
+    try { diff = execFileSync("git", ["diff", "--", filePath], { cwd: ws, encoding: "utf8", timeout: 5000, maxBuffer: 2 * 1024 * 1024 }); }
     catch (_) { diff = "(no hay historial git o archivo no versionado)"; }
     return { ok: true, diff };
+  } catch (e) { return { ok: false, error: e.message }; }
+});
+
+ipcMain.handle("changes:branch", (_, workspace) => {
+  const ws = workspace || currentWorkspace;
+  if (!ws) return { ok: false, error: "Sin workspace" };
+  try {
+    const branch = execFileSync("git", ["branch", "--show-current"], { cwd: ws, encoding: "utf8", timeout: 5000, maxBuffer: 2 * 1024 * 1024 });
+    return { ok: true, branch: String(branch).trim() || "—" };
+  } catch (_) {
+    return { ok: true, branch: "—" };
+  }
+});
+
+// ---------- IPC: Proveedores y entorno ----------
+ipcMain.handle("providers:save", (_, { provider, baseUrl, apiKey, modelId, name }) => {
+  try {
+    const cfg = readConfig();
+    let existing = cfg.models.find((m) => m.provider === provider && (m.name || m.id) === (name || provider));
+    const model = {
+      id: existing ? existing.id : `${provider}-${makeId()}`,
+      name: name || provider,
+      provider,
+      baseUrl: baseUrl || "",
+      apiKey: apiKey || "",
+      models: [],
+      activeModel: modelId || null,
+    };
+    if (existing) {
+      Object.assign(existing, model);
+    } else {
+      cfg.models.push(model);
+    }
+    writeConfig(cfg);
+    return { ok: true, model: { id: model.id, name: model.name, provider: model.provider, hasKey: !!apiKey, activeModel: model.activeModel } };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle("providers:test", async (_, { provider, baseUrl, apiKey }) => {
+  try {
+    const res = await ipcTestProvider(provider, baseUrl, apiKey);
+    return res;
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle("providers:removeKey", (_, { provider, name }) => {
+  try {
+    const cfg = readConfig();
+    const target = name || provider;
+    cfg.models = cfg.models.filter((m) => !(m.provider === provider && (m.name || m.id) === target));
+    if (cfg.activeModelId && cfg.models.every((m) => m.id !== cfg.activeModelId)) cfg.activeModelId = null;
+    writeConfig(cfg);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle("env:detect", () => {
+  const results = [];
+  try {
+    let out;
+    try { out = execFileSync("where", ["python"], { encoding: "utf8", timeout: 4000, maxBuffer: 2 * 1024 * 1024 }); }
+    catch (_) { out = ""; }
+    for (const line of String(out).split("\n")) {
+      if (line.trim()) results.push({ kind: "python", name: "python", path: line.trim() });
+    }
+  } catch (_) {}
+  try {
+    let cwd = currentWorkspace || process.cwd();
+    let venv = "";
+    try { venv = execFileSync("where", [".venv\\Scripts\\python.exe"], { cwd, encoding: "utf8", timeout: 4000, maxBuffer: 2 * 1024 * 1024 }); }
+    catch (_) { venv = ""; }
+    if (venv.trim()) results.push({ kind: "venv", name: ".venv (proyecto)", path: venv.trim().split("\n")[0] });
+  } catch (_) {}
+  try {
+    let out;
+    try { out = execFileSync("conda", ["info", "--envs"], { encoding: "utf8", timeout: 4000, maxBuffer: 2 * 1024 * 1024 }); }
+    catch (_) { out = ""; }
+    for (const line of String(out).split("\n")) {
+      const m = line.trim().match(/^(\S+)\s+\*?\s+(.+)$/);
+      if (m) results.push({ kind: "conda", name: m[1], path: m[2] });
+    }
+  } catch (_) {}
+  return { ok: true, envs: results };
+});
+
+ipcMain.handle("ollama:listModels", async () => {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const res = await fetch("http://127.0.0.1:11434/api/tags", { headers: { Accept: "application/json" }, signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const data = await res.json();
+    return { ok: true, models: (data.models || []).map((m) => ({ name: m.name, id: m.name })) };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+async function ipcTestProvider(provider, baseUrl, apiKey) {
+  const testUrl = new URL("/models", baseUrl || "http://localhost:11434/v1").toString();
+  if (!isAllowedHost(testUrl)) return { ok: false, error: "Host no permitido en lista blanca" };
+  const headers = { Accept: "application/json" };
+  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(testUrl, { headers, signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    return { ok: true };
+  } catch (e) {
+    clearTimeout(timer);
+    return { ok: false, error: e.message };
+  }
+}
+
+// ---------- IPC: Notebook (celdas Markdown / código) ----------
+const NOTEBOOK_FILES = [".vortex-notebook.json", ".ipynb"];
+
+function resolveNotebookPath(ws, filePath) {
+  const safe = resolveSafe(ws, filePath);
+  if (!safe.ok) return { ok: false, error: "Ruta fuera del proyecto" };
+  const base = path.basename(safe.resolved);
+  if (base !== ".vortex-notebook.json" && !base.endsWith(".ipynb")) {
+    return { ok: false, error: "Archivo de cuaderno no válido" };
+  }
+  return safe;
+}
+
+ipcMain.handle("notebook:list", (_, workspace) => {
+  const ws = workspace || currentWorkspace;
+  if (!ws) return { ok: false, error: "Sin workspace" };
+  const found = [];
+  try {
+    const entries = fs.readdirSync(ws, { withFileTypes: true });
+    for (const e of entries) {
+      if (e.isFile() && (e.name === ".vortex-notebook.json" || e.name.endsWith(".ipynb"))) {
+        found.push(e.name);
+      }
+    }
+  } catch (_) {}
+  return { ok: true, files: found };
+});
+
+ipcMain.handle("notebook:read", async (_, { workspace, filePath }) => {
+  const ws = workspace || currentWorkspace;
+  if (!ws) return { ok: false, error: "Sin workspace" };
+  const safe = resolveNotebookPath(ws, filePath || ".vortex-notebook.json");
+  if (!safe.ok) return safe;
+  try {
+    const content = fs.readFileSync(safe.resolved, "utf8");
+    return { ok: true, content };
+  } catch (e) {
+    if (e.code === "ENOENT") return { ok: true, content: "{}" };
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle("notebook:write", async (_, { workspace, filePath, content }) => {
+  const ws = workspace || currentWorkspace;
+  if (!ws) return { ok: false, error: "Sin workspace" };
+  const safe = resolveNotebookPath(ws, filePath || ".vortex-notebook.json");
+  if (!safe.ok) return safe;
+  try {
+    fs.mkdirSync(path.dirname(safe.resolved), { recursive: true });
+    fs.writeFileSync(safe.resolved, content, "utf8");
+    return { ok: true };
   } catch (e) { return { ok: false, error: e.message }; }
 });
 

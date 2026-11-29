@@ -35,6 +35,16 @@ vortex-open-gravity/
 └── node_modules/        # electron, electron-builder, monaco-editor (no versionar)
 ```
 
+## v1.4.0 — PASO A1 + A2 + A3 (2026-11-29)
+
+- **Sidebar por proyectos:** lista jerárquica bajo `Proyectos` con cabecera colapsable por carpeta, botón `+` (nueva conversación vinculada al proyecto), menú `⋮` del proyecto (quitar de lista sin borrar disco), campo `Buscar...` en tiempo real, clic fija workspace activo para Files/Changes/Terminal/Notebook, pie del sidebar `Vortex Core` + engranaje `Configuración`.
+- **Barra de solapas con menú `+` de 6 vistas:** `Agent` (pestaña principal) + pestañas dinámicas con `×`; menú flotante con exactamente Agent, Terminal, Changes, Notebook, Browser, Files (iconos SVG); cierra al elegir, `Escape` o clic fuera.
+- **Composer estilo Kilo:** caja redondeada con `[+]` adjuntar, selector `[Code ▾]` (Code/Architect/Ask/Debug), selector unificado `[Auto Free ▾]` activo por defecto mostrando `T1 · <modelo>`, selector `[Auto ▾]`, círculo SVG de consumo de contexto, micrófono, envío circular. Barra de estado 28px: `Local` + rama git, `↑/↓` tokens, `$0.00`, estado router `T1 Listo`/`T2 Respaldo`/Sin llave.
+- **Panel de configuración a 2 columnas:** nav izquierda con buscador + 11 secciones (Acerca de, Cuenta, Apariencia, Python/Conda, Cuadernos, Notificaciones, Privacidad, Atajos, Comportamiento Agente, Proveedores IA, Servidor Local Modelo). Proveedores IA con save/test/removeKey (OpenRouter, Groq, Gemini, Ollama loopback); API keys cifradas con `safeStorage` solo en `src/main/` (renderer recibe solo estado booleano).
+- **Motor Auto Free 4 fuentes $0:** OpenRouter (descubrimiento caché 30 min, pricing 0/0), Groq, Google Gemini (OpenAI-compatible), Ollama local; prioridad estricta T1→T2→T3, cooldown con `Retry-After` (5 min default), tope 4 reintentos/turno, recuperación automática a T1; `NO_FREE_PROVIDER_CONFIGURED` sin llaves ni Ollama.
+- **Blindaje:** CSP (`default-src 'self'`, `script-src 'self'` sin `unsafe-inline`/`unsafe-eval`), sanitización XSS intacta en markdown.js, `redirect: 'error'` + `isAllowedHost` anti-SSRF en streaming, `execFileSync` con `timeout`/`maxBuffer` y `--` aislado en git diff (anti-CWE-88), `contextIsolation: true`/`nodeIntegration: false`, `<webview>` aislado.
+- **Pruebas:** 73/73 PASS (incluye integridad ES modules, integridad DOM index.html↔renderer, seguridad loopback/SSRF/git-inyección, paridad estática ogApi).
+
 ## 1. Correcciones visuales (prioridad) — realizadas
 
 - **Branding regenerado:** `make_branding.py` usa umbral `max(R,G,B) < 35` → alfa 0 (elimina artefactos JPG), suavizado de bordes. `vortex-mark.png` recorta solo la **mitad izquierda** (espiral, sin texto "VORTEX"), bounding box centrada en lienzo cuadrado. `icon.ico` multiresolución desde `vortex-mark.png`.

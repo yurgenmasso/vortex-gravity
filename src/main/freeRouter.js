@@ -2,12 +2,36 @@
    VORTEX Gravity — Auto Free Router (Fase 4)
    Descubrimiento y rotación de modelos gratuitos ($0 garantizado)
    Recuperación automática T1 -> T2 -> T3 con cooldown y Retry-After
+   Fuentes: OpenRouter, Groq, Google Gemini (AI Studio), Ollama local
    ============================================================ */
 
 const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
+const GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models";
+const GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models";
+const OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags";
+
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_RETRIES_PER_TURN = 4;
+
+// Lista blanca estricta de hosts permitidos para fuentes gratuitas ($0)
+const ALLOWED_HOSTS = new Set([
+  "openrouter.ai",
+  "api.openrouter.ai",
+  "api.groq.com",
+  "generativelanguage.googleapis.com",
+  "127.0.0.1",
+  "localhost",
+]);
+
+function isAllowedHost(url) {
+  try {
+    const u = new URL(String(url));
+    return ALLOWED_HOSTS.has(u.hostname);
+  } catch (_) {
+    return false;
+  }
+}
 
 const CURATED_FREE = [
   { id: "deepseek/deepseek-chat:free", name: "DeepSeek Chat", tier: 1 },
@@ -16,7 +40,7 @@ const CURATED_FREE = [
   { id: "qwen/qwen3-235b-a22b:free", name: "Qwen3 235B", tier: 1 },
   { id: "meta-llama/llama-3.3-70b-instruct:free", name: "Llama 3.3 70B", tier: 1 },
   { id: "google/gemini-2.5-pro-exp:free", name: "Gemini 2.5 Pro", tier: 1 },
-  { id: "google/gemini-2.0-flash-exp:free", name: "Gemini 2.0 Flash", tier: 2 },
+  { id: "google/gemini-2.0-flash-exp:free", name: "Gemini 2.0 Flash", tier: 1 },
   { id: "google/gemma-3-27b-it:free", name: "Gemma 3 27B", tier: 1 },
   { id: "mistralai/mistral-large:free", name: "Mistral Large", tier: 1 },
   { id: "mistralai/codestral-mamba:free", name: "Codestral Mamba", tier: 1 },
@@ -50,27 +74,74 @@ function isFreeModel(model) {
 let cache = { models: null, fetchedAt: 0 };
 let coolDown = new Map(); // modelId -> { until: timestamp, retryAfter?: number }
 
+function timeoutFetch(url, headers, ms = 10000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), ms);
+  return fetch(url, { headers, signal: controller.signal }).then((res) => {
+    clearTimeout(timer);
+    return res;
+  }).catch((e) => {
+    clearTimeout(timer);
+    throw e;
+  });
+}
+
 async function fetchOpenRouterModels() {
   const now = Date.now();
   if (cache.models && now - cache.fetchedAt < CACHE_TTL_MS) {
     return cache.models;
   }
+  let list;
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
-    const res = await fetch(OPENROUTER_MODELS_URL, {
-      headers: { Accept: "application/json" },
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
+    const res = await timeoutFetch(OPENROUTER_MODELS_URL, { Accept: "application/json" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    const list = (data.data || []).filter(isFreeModel);
-    cache = { models: list, fetchedAt: now };
-    return list;
+    list = (data.data || []).filter(isFreeModel);
   } catch (_) {
-    return CURATED_FREE.map((m) => ({ id: m.id, name: m.name, pricing: { prompt: "0", completion: "0" } }));
+    list = CURATED_FREE.map((m) => ({ id: m.id, name: m.name, pricing: { prompt: "0", completion: "0" } }));
   }
+  cache = { models: list, fetchedAt: now };
+  return list;
+}
+
+async function fetchGroqModels(baseUrl, apiKey) {
+  const url = new URL("/models", baseUrl || GROQ_MODELS_URL).toString();
+  if (!isAllowedHost(url)) return [];
+  const headers = { Accept: "application/json" };
+  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+  const res = await timeoutFetch(url, headers);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  return (data.data || []).map((m) => ({ id: m.id, name: m.id, pricing: { prompt: "0", completion: "0" } }));
+}
+
+async function fetchGeminiModels(baseUrl, apiKey) {
+  const url = new URL(GEMINI_MODELS_URL);
+  if (!isAllowedHost(url.toString())) return [];
+  url.searchParams.set("key", apiKey);
+  const res = await timeoutFetch(url.toString(), { Accept: "application/json" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  const out = [];
+  for (const m of (data.models || [])) {
+    const id = m.name ? m.name.replace(/^models\//, "") : (m.id || "");
+    if (!id) continue;
+    const supportsGenerate = Array.isArray(m.supportedGenerationMethods)
+      ? m.supportedGenerationMethods.includes("generateContent")
+      : true;
+    if (!supportsGenerate) continue;
+    out.push({ id, name: id, pricing: { prompt: "0", completion: "0" } });
+  }
+  return out;
+}
+
+async function fetchOllamaModels(baseUrl) {
+  const url = new URL("/api/tags", baseUrl || OLLAMA_TAGS_URL).toString();
+  if (!isAllowedHost(url)) return [];
+  const res = await timeoutFetch(url, { Accept: "application/json" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  return (data.models || []).map((m) => ({ id: m.name, name: m.name, pricing: { prompt: "0", completion: "0" } }));
 }
 
 function getUserFreeProfiles(cfg) {
@@ -79,13 +150,31 @@ function getUserFreeProfiles(cfg) {
     if (!m.apiKey) continue;
     const provider = m.provider;
     if (provider === "openrouter" || provider === "groq" || provider === "gemini") {
-      profiles.push({ id: m.id, name: m.name || m.id, provider, baseUrl: m.baseUrl, apiKey: m.apiKey, tier: classifyTier(m.activeModel || m.id), modelId: m.activeModel || m.id });
+      profiles.push({
+        id: m.id,
+        name: m.name || m.id,
+        provider,
+        baseUrl: m.baseUrl,
+        apiKey: m.apiKey,
+        tier: classifyTier(m.activeModel || m.id),
+        modelId: m.activeModel || m.id,
+        source: "user",
+      });
     }
   }
   const ollama = cfg.models.find((m) => m.provider === "ollama");
   if (ollama) {
     const modelId = ollama.activeModel || ollama.id;
-    profiles.push({ id: ollama.id, name: ollama.name || "Ollama (local)", provider: "ollama", baseUrl: ollama.baseUrl, apiKey: "", tier: classifyTier(modelId), modelId });
+    profiles.push({
+      id: ollama.id,
+      name: ollama.name || "Ollama (local)",
+      provider: "ollama",
+      baseUrl: ollama.baseUrl || OLLAMA_TAGS_URL,
+      apiKey: "",
+      tier: classifyTier(modelId),
+      modelId,
+      source: "ollama",
+    });
   }
   return profiles;
 }
@@ -109,16 +198,84 @@ function buildPool(cfg) {
   const userProfiles = getUserFreeProfiles(cfg);
   const pool = [];
   for (const p of userProfiles) {
-    if (!isCooledDown(p.id)) continue;
-    pool.push({ ...p, source: "user" });
+    if (isCooledDown(p.id)) {
+      pool.push({ ...p, cooledDown: false });
+    }
   }
   return pool;
 }
 
-function selectByTier(pool, tier) {
-  const candidates = pool.filter((m) => m.tier === tier);
-  if (candidates.length === 0) return null;
-  return candidates[Math.floor(Math.random() * candidates.length)];
+async function buildPoolAsync(cfg) {
+  const pool = [];
+  const add = (entry) => {
+    if (entry && entry.modelId && isCooledDown(entry.id)) {
+      pool.push(entry);
+    }
+  };
+
+  // OpenRouter: descubrimiento dinámico con llave del usuario
+  const orProfile = (cfg.models || []).find((m) => m.provider === "openrouter" && m.apiKey);
+  if (orProfile) {
+    try {
+      const models = await fetchOpenRouterModels();
+      for (const m of models) {
+        add({
+          id: `openrouter::${m.id}`,
+          name: m.name || m.id,
+          provider: "openrouter",
+          baseUrl: orProfile.baseUrl,
+          apiKey: orProfile.apiKey,
+          modelId: m.id,
+          tier: classifyTier(m.id),
+          source: "openrouter",
+        });
+      }
+    } catch (_) {
+      if (orProfile.activeModel) add({ id: orProfile.id, name: orProfile.name, provider: "openrouter", baseUrl: orProfile.baseUrl, apiKey: orProfile.apiKey, modelId: orProfile.activeModel, tier: classifyTier(orProfile.activeModel), source: "openrouter" });
+    }
+  }
+
+  // Groq Free Tier
+  const groqProfile = (cfg.models || []).find((m) => m.provider === "groq" && m.apiKey);
+  if (groqProfile) {
+    try {
+      const models = await fetchGroqModels(groqProfile.baseUrl, groqProfile.apiKey);
+      for (const m of models) {
+        add({ id: `groq::${m.id}`, name: m.name, provider: "groq", baseUrl: groqProfile.baseUrl, apiKey: groqProfile.apiKey, modelId: m.id, tier: classifyTier(m.id), source: "groq" });
+      }
+    } catch (_) {
+      if (groqProfile.activeModel) add({ id: groqProfile.id, name: groqProfile.name, provider: "groq", baseUrl: groqProfile.baseUrl, apiKey: groqProfile.apiKey, modelId: groqProfile.activeModel, tier: classifyTier(groqProfile.activeModel), source: "groq" });
+    }
+  }
+
+  // Google Gemini Free
+  const geminiProfile = (cfg.models || []).find((m) => m.provider === "gemini" && m.apiKey);
+  if (geminiProfile) {
+    try {
+      const models = await fetchGeminiModels(geminiProfile.baseUrl, geminiProfile.apiKey);
+      for (const m of models) {
+        add({ id: `gemini::${m.id}`, name: m.name, provider: "gemini", baseUrl: geminiProfile.baseUrl, apiKey: geminiProfile.apiKey, modelId: m.id, tier: classifyTier(m.id), source: "gemini" });
+      }
+    } catch (_) {
+      if (geminiProfile.activeModel) add({ id: geminiProfile.id, name: geminiProfile.name, provider: "gemini", baseUrl: geminiProfile.baseUrl, apiKey: geminiProfile.apiKey, modelId: geminiProfile.activeModel, tier: classifyTier(geminiProfile.activeModel), source: "gemini" });
+    }
+  }
+
+  // Ollama local (sin llave externa)
+  const ollama = (cfg.models || []).find((m) => m.provider === "ollama");
+  if (ollama) {
+    try {
+      const models = await fetchOllamaModels(ollama.baseUrl);
+      for (const m of models) {
+        add({ id: `ollama::${m.id}`, name: m.name, provider: "ollama", baseUrl: ollama.baseUrl, apiKey: "", modelId: m.id, tier: classifyTier(m.id), source: "ollama" });
+      }
+    } catch (_) {
+      // Ollama no alcanzable: se omite como fuente activa
+    }
+    if (ollama.activeModel) add({ id: ollama.id, name: ollama.name || "Ollama (local)", provider: "ollama", baseUrl: ollama.baseUrl, apiKey: "", modelId: ollama.activeModel, tier: classifyTier(ollama.activeModel), source: "ollama" });
+  }
+
+  return pool;
 }
 
 /**
@@ -131,24 +288,29 @@ function selectFreeModel(cfg) {
     return { error: "NO_FREE_PROVIDER_CONFIGURED" };
   }
   for (const tier of [1, 2, 3]) {
-    const sel = selectByTier(pool, tier);
-    if (sel) return { model: sel, tier, reason: `tier-${tier}` };
+    const candidates = pool.filter((m) => m.tier === tier);
+    if (candidates.length === 0) continue;
+    const sel = candidates[Math.floor(Math.random() * candidates.length)];
+    return { model: sel, tier, reason: `tier-${tier}` };
   }
   return { error: "NO_FREE_PROVIDER_CONFIGURED" };
 }
 
 function parseRetryAfter(headers) {
-  const ra = headers && (headers["retry-after"] || headers["Retry-After"]);
-  if (!ra) return null;
-  const v = Number(ra);
+  const raw = headers && (headers["retry-after"] || headers["Retry-After"]);
+  if (!raw) return null;
+  const v = Number(raw);
   if (Number.isFinite(v) && v > 0) return v * 1000;
-  // Fecha HTTP
-  try { return new Date(ra).getTime() - Date.now(); } catch (_) { return null; }
+  try {
+    const t = new Date(raw).getTime();
+    if (Number.isFinite(t)) return t - Date.now();
+  } catch (_) {}
+  return null;
 }
 
 function isRetryableError(status, err) {
   if (status === 429 || status === 503 || status === 402) return true;
-  if (err && (err.name === "AbortError" || err.message.includes("timeout") || err.message.includes("ETIMEDOUT"))) return true;
+  if (err && (err.name === "AbortError" || /timeout|ETIMEDOUT|ECONNREFUSED/.test(String(err.message || "")))) return true;
   return false;
 }
 
@@ -158,11 +320,20 @@ function estimateTokens(text) {
 
 module.exports = {
   OPENROUTER_MODELS_URL,
+  GROQ_MODELS_URL,
+  GEMINI_MODELS_URL,
+  OLLAMA_TAGS_URL,
+  ALLOWED_HOSTS,
+  isAllowedHost,
   classifyTier,
   isFreeModel,
   fetchOpenRouterModels,
+  fetchGroqModels,
+  fetchGeminiModels,
+  fetchOllamaModels,
   getUserFreeProfiles,
   buildPool,
+  buildPoolAsync,
   isCooledDown,
   markCoolDown,
   clearCoolDown,
@@ -172,6 +343,7 @@ module.exports = {
   estimateTokens,
   MAX_RETRIES_PER_TURN,
   DEFAULT_COOLDOWN_MS,
+  CURATED_FREE,
   get coolDown() { return coolDown; },
   get cache() { return cache; },
   set cache(v) { cache = v; },

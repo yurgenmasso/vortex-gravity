@@ -1,0 +1,894 @@
+/* ============================================================
+   VORTEX Gravity — Configuración (2 columnas)
+   Panel de preferencias, proveedores IA y entorno local.
+   Toda la entrada del usuario se renderiza con textContent;
+   las API keys nunca viajan en claro al renderer.
+   ============================================================ */
+
+const ogApi = window.ogApi;
+const $ = (id) => document.getElementById(id);
+
+const modal = $("settings-modal");
+const backdrop = $("settings-backdrop");
+const btnBack = $("settings-back");
+const inputSearch = $("settings-search");
+const sectionsEl = $("settings-sections");
+const detailHeader = $("settings-detail-header");
+const detailTitle = $("settings-detail-title");
+const detailBody = $("settings-detail-body");
+
+let config = null;
+let settings = {};
+let activeSection = null;
+let sectionsOrder = [];
+
+const DEFAULTS = {
+  agentMode: "Code",
+  agentApproval: "Auto",
+  maxContext: 50000,
+  cooldownBase: 5,
+  textSizeInterface: "Normal",
+  textSizeChat: "Normal",
+  accentColor: "blue",
+  sidebarVibrancy: false,
+  theme: "claro",
+  notifications: { longResponses: true, tierChange: true, sound: false },
+  privacy: { telemetry: false },
+  pythonEnv: "",
+  notebookAutoSave: true,
+};
+
+// Íconos SVG limpios (sin emojis)
+const ICON = {
+  about: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>',
+  account: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>',
+  appearance: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>',
+  pythonEnv: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 4-3.649 6-8 6s-8-2-8-6c0-4 3.649-6 8-6s8 2 8 6z"/></svg>',
+  notebooks: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>',
+  notifications: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>',
+  privacy: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>',
+  shortcuts: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7c0-1.1 0-2 0-3 0-1.1 1-2 2-2h2a2 2 0 0 1 2 2v2c0 1.1 0 2 0 3 0 1.1-1 3-2 3H6a2 2 0 0 1-2-2V9z"/><path d="M4 15c0-1.1 0-2 0-3 0-1.1 1-2 2-2h2a2 2 0 0 1 2 2v2c0 1.1 0 2 0 3 0 1.1-1 3-2 3H6a2 2 0 0 1-2-2v-2z"/></svg>',
+  agentBehavior: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/></svg>',
+  aiProviders: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 14.18a1.65 1.65 0 0 0-1-1.51 2 2 0 0 1-2.83 0l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82-.33h.09A1.65 1.65 0 0 0 19.4 15"/></svg>',
+  localModelServer: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="3" y2="21"/><line x1="19" y1="21" x2="23" y2="21"/><line x1="16" y1="21" x2="18" y2="21"/><line x1="13" y1="21" x2="15" y2="21"/></svg>',
+};
+
+function escHtml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+// ---------- Carga ----------
+async function load() {
+  try {
+    config = await ogApi.config.get();
+  } catch (e) {
+    config = { theme: "claro", models: [], sessions: [], workspaces: [], settings: {} };
+  }
+  settings = { ...DEFAULTS, ...(config.settings || {}) };
+  applyLive(settings.theme || "claro", settings.accentColor || "blue", settings.textSizeInterface, settings.textSizeChat, settings.sidebarVibrancy);
+}
+
+// ---------- Render ----------
+function renderNav() {
+  sectionsEl.innerHTML = "";
+  const query = (inputSearch.value || "").toLowerCase().trim();
+  const groups = [
+    { id: "general", label: "General", items: [] },
+    { id: "ai", label: "AI", items: [] },
+  ];
+
+  const allSections = [
+    { id: "about", group: "general", title: "Acerca de", label: "About" },
+    { id: "account", group: "general", title: "Cuenta / Vortex Core", label: "Account" },
+    { id: "appearance", group: "general", title: "Apariencia", label: "Appearance" },
+    { id: "pythonEnv", group: "general", title: "Entornos Python / Conda", label: "Python / Conda Environments" },
+    { id: "notebooks", group: "general", title: "Cuadernos", label: "Notebooks" },
+    { id: "notifications", group: "general", title: "Notificaciones", label: "Notifications" },
+    { id: "privacy", group: "general", title: "Privacidad", label: "Privacy" },
+    { id: "shortcuts", group: "general", title: "Atajos", label: "Shortcuts" },
+    { id: "agentBehavior", group: "ai", title: "Comportamiento del Agente", label: "Agent Behavior" },
+    { id: "aiProviders", group: "ai", title: "Proveedores de IA", label: "AI Providers" },
+    { id: "localModelServer", group: "ai", title: "Servidor de Modelos Local", label: "Local Model Server" },
+  ];
+
+  sectionsOrder = [];
+  for (const s of allSections) {
+    const hay = !query || s.title.toLowerCase().includes(query) || s.label.toLowerCase().includes(query) || s.id.includes(query);
+    if (!hay) continue;
+    sectionsOrder.push(s);
+    const item = document.createElement("div");
+    item.className = `settings-nav-item${activeSection === s.id ? " active" : ""}`;
+    item.dataset.id = s.id;
+    const ic = document.createElement("div");
+    ic.className = "settings-nav-icon";
+    ic.innerHTML = ICON[s.id] || ICON.appearance;
+    item.appendChild(ic);
+    const name = document.createElement("div");
+    name.className = "settings-nav-name";
+    name.textContent = s.title;
+    item.appendChild(name);
+    const sub = document.createElement("div");
+    sub.className = "settings-nav-sub";
+    sub.textContent = s.label;
+    item.appendChild(sub);
+    item.addEventListener("click", async () => await openSection(s.id));
+    sectionsEl.appendChild(item);
+  }
+
+  // Agrupar visualmente
+  let currentGroup = null;
+  const children = Array.from(sectionsEl.children);
+  for (const el of children) {
+    const id = el.dataset.id;
+    const s = allSections.find((x) => x.id === id);
+    if (!s) continue;
+    if (s.group !== currentGroup) {
+      currentGroup = s.group;
+      const sep = document.createElement("div");
+      sep.className = "settings-nav-group";
+      sep.textContent = s.group === "general" ? "General" : "AI";
+      sectionsEl.insertBefore(sep, el);
+    }
+  }
+}
+
+async function renderDetail(id) {
+  detailBody.innerHTML = "";
+  const s = { id: "about", title: "Acerca de", label: "About", ...(allSectionsData().find((x) => x.id === id) || {}) };
+  detailTitle.textContent = s.title;
+
+  const wrap = document.createElement("div");
+  wrap.className = "settings-card";
+
+  const renderers = {
+    about: renderAbout,
+    account: renderAccount,
+    appearance: renderAppearance,
+    pythonEnv: renderPythonEnv,
+    notebooks: renderNotebooks,
+    notifications: renderNotifications,
+    privacy: renderPrivacy,
+    shortcuts: renderShortcuts,
+    agentBehavior: renderAgentBehavior,
+    aiProviders: renderAIProviders,
+    localModelServer: renderLocalModelServer,
+  };
+
+  const fn = renderers[id];
+  if (fn) {
+    const content = await fn();
+    if (content) wrap.appendChild(content);
+  }
+  detailBody.appendChild(wrap);
+}
+
+async function openSection(id) {
+  activeSection = id;
+  renderNav();
+  await renderDetail(id);
+}
+
+function allSectionsData() {
+  return [
+    { id: "about", title: "Acerca de", label: "About" },
+    { id: "account", title: "Cuenta / Vortex Core", label: "Account" },
+    { id: "appearance", title: "Apariencia", label: "Appearance" },
+    { id: "pythonEnv", title: "Entornos Python / Conda", label: "Python / Conda Environments" },
+    { id: "notebooks", title: "Cuadernos", label: "Notebooks" },
+    { id: "notifications", title: "Notificaciones", label: "Notifications" },
+    { id: "privacy", title: "Privacidad", label: "Privacy" },
+    { id: "shortcuts", title: "Atajos", label: "Shortcuts" },
+    { id: "agentBehavior", title: "Comportamiento del Agente", label: "Agent Behavior" },
+    { id: "aiProviders", title: "Proveedores de IA", label: "AI Providers" },
+    { id: "localModelServer", title: "Servidor de Modelos Local", label: "Local Model Server" },
+  ];
+}
+
+// ---------- Utilidades UI ----------
+function addRow(wrap, label, control, hint) {
+  const row = document.createElement("div");
+  row.className = "settings-row";
+  if (label) {
+    const lb = document.createElement("label");
+    lb.className = "settings-label";
+    lb.textContent = label;
+    row.appendChild(lb);
+  }
+  row.appendChild(control);
+  if (hint) {
+    const h = document.createElement("div");
+    h.className = "settings-hint";
+    h.textContent = hint;
+    row.appendChild(h);
+  }
+  wrap.appendChild(row);
+  return row;
+}
+
+function addToggle(wrap, label, checked, onChange, hint) {
+  const row = document.createElement("div");
+  row.className = "settings-row settings-toggle";
+  const lb = document.createElement("label");
+  lb.className = "settings-label";
+  lb.textContent = label;
+  row.appendChild(lb);
+  const sw = document.createElement("button");
+  sw.className = `settings-toggle-switch${checked ? " active" : ""}`;
+  sw.type = "button";
+  sw.setAttribute("aria-pressed", String(checked));
+  const knob = document.createElement("span");
+  knob.className = "settings-toggle-knob";
+  sw.appendChild(knob);
+  sw.addEventListener("click", () => {
+    const next = !checked;
+    sw.className = `settings-toggle-switch${next ? " active" : ""}`;
+    sw.setAttribute("aria-pressed", String(next));
+    onChange(next);
+  });
+  row.appendChild(sw);
+  if (hint) {
+    const h = document.createElement("div");
+    h.className = "settings-hint";
+    h.textContent = hint;
+    row.appendChild(h);
+  }
+  wrap.appendChild(row);
+  return sw;
+}
+
+function addSelect(wrap, label, value, options, onChange, hint) {
+  const row = document.createElement("div");
+  row.className = "settings-row";
+  const lb = document.createElement("label");
+  lb.className = "settings-label";
+  lb.textContent = label;
+  row.appendChild(lb);
+  const sel = document.createElement("select");
+  sel.className = "settings-select";
+  for (const [val, txt] of options) {
+    const o = document.createElement("option");
+    o.value = val;
+    o.textContent = txt;
+    if (val === value) o.selected = true;
+    sel.appendChild(o);
+  }
+  sel.addEventListener("change", (e) => onChange(e.target.value));
+  row.appendChild(sel);
+  if (hint) {
+    const h = document.createElement("div");
+    h.className = "settings-hint";
+    h.textContent = hint;
+    row.appendChild(h);
+  }
+  wrap.appendChild(row);
+  return sel;
+}
+
+function addText(wrap, label, value, placeholder, onChange, hint, password = false) {
+  const row = document.createElement("div");
+  row.className = "settings-row";
+  const lb = document.createElement("label");
+  lb.className = "settings-label";
+  lb.textContent = label;
+  row.appendChild(lb);
+  const inp = document.createElement("input");
+  inp.type = password ? "password" : "text";
+  inp.className = "settings-input";
+  inp.value = value || "";
+  inp.placeholder = placeholder || "";
+  inp.addEventListener("input", (e) => onChange(e.target.value));
+  row.appendChild(inp);
+  if (hint) {
+    const h = document.createElement("div");
+    h.className = "settings-hint";
+    h.textContent = hint;
+    row.appendChild(h);
+  }
+  wrap.appendChild(row);
+  return inp;
+}
+
+function addBtn(wrap, label, onClick, kind = "ghost") {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = `btn btn-${kind} btn-sm`;
+  btn.textContent = label;
+  btn.addEventListener("click", onClick);
+  wrap.appendChild(btn);
+  return btn;
+}
+
+function showStatus(container, providerId, statusText, kind = "muted") {
+  const existing = container.querySelector(`.settings-status-${providerId}`);
+  if (existing) existing.remove();
+  const s = document.createElement("div");
+  s.className = `settings-status settings-status-${providerId} settings-status-${kind}`;
+  s.textContent = statusText;
+  container.appendChild(s);
+}
+
+// ---------- Aplicación en vivo ----------
+function applyLive(theme, accent, sizeUi, sizeChat, vibrancy) {
+  document.documentElement.dataset.theme = theme || "claro";
+  document.documentElement.style.setProperty("--accent", accentMap(accent || "blue"));
+  document.documentElement.style.setProperty("--ui-text-size", sizeMap(sizeUi || "Normal"));
+  document.documentElement.style.setProperty("--chat-text-size", sizeMap(sizeChat || "Normal"));
+  if (vibrancy) document.documentElement.classList.add("sidebar-vibrancy");
+  else document.documentElement.classList.remove("sidebar-vibrancy");
+}
+
+function accentMap(a) {
+  const m = { blue: "#4F3CC9", indigo: "#6366f1", emerald: "#10b981", amber: "#f59e0b", graphite: "#6b7280" };
+  return m[a] || m.blue;
+}
+
+function sizeMap(s) {
+  const m = { Pequeno: "12px", Normal: "14px", Grande: "16px" };
+  return m[s] || m.Normal;
+}
+
+// ---------- Secciones ----------
+async function renderAbout() {
+  const wrap = document.createElement("div");
+  const h = document.createElement("h3");
+  h.textContent = "Acerca de";
+  wrap.appendChild(h);
+  addRow(wrap, "Versión", (() => {
+    const c = document.createElement("div");
+    c.textContent = config ? config.theme : "";
+    return c;
+  })(), "");
+  // Versión real
+  const verRow = document.createElement("div");
+  verRow.className = "settings-row";
+  const vl = document.createElement("label");
+  vl.className = "settings-label";
+  vl.textContent = "Versión";
+  verRow.appendChild(vl);
+  const vc = document.createElement("div");
+  vc.textContent = config ? String(config.theme || "") : "";
+  verRow.appendChild(vc);
+  wrap.appendChild(verRow);
+  // Electron/Node
+  const nodeRow = document.createElement("div");
+  nodeRow.className = "settings-row";
+  const nl = document.createElement("label");
+  nl.className = "settings-label";
+  nl.textContent = "Entorno";
+  nodeRow.appendChild(nl);
+  const nc = document.createElement("div");
+  try {
+    const ver = await ogApi.app.version();
+    nc.textContent = `App v${ver} / Electron`;
+  } catch (_) {
+    nc.textContent = "App / Electron";
+  }
+  nodeRow.appendChild(nc);
+  wrap.appendChild(nodeRow);
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn btn-primary btn-sm";
+  btn.textContent = "Ver Releases en GitHub";
+  btn.addEventListener("click", async () => {
+    try { await ogApi.shell.openExternal("https://github.com/yurgenmasso/vortex-gravity/releases"); } catch (_) {}
+  });
+  wrap.appendChild(btn);
+  return wrap;
+}
+
+function renderAccount() {
+  const wrap = document.createElement("div");
+  const h = document.createElement("h3");
+  h.textContent = "Cuenta / Vortex Core";
+  wrap.appendChild(h);
+  addRow(wrap, "Operador", (() => {
+    const d = document.createElement("div");
+    d.textContent = "Vortex Core (local)";
+    return d;
+  })(), "Perfil de operador local del workspace.");
+  addRow(wrap, "Gateway", (() => {
+    const d = document.createElement("div");
+    d.textContent = "Standby (sin login obligatorio)";
+    return d;
+  })(), "Enlace opcional preparado hacia vortex-gateway (solo https:// o loopback 127.0.0.1 / localhost).");
+  return wrap;
+}
+
+function renderAppearance() {
+  const wrap = document.createElement("div");
+  const h = document.createElement("h3");
+  h.textContent = "Apariencia";
+  wrap.appendChild(h);
+
+  // Tema
+  const themeWrap = document.createElement("div");
+  themeWrap.className = "settings-theme-grid";
+  const themes = [["claro", "Claro"], ["oscuro", "Oscuro"], ["verde", "Verde"], ["gris", "Gris"]];
+  for (const [val, txt] of themes) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `settings-theme-card${settings.theme === val ? " active" : ""}`;
+    card.textContent = txt;
+    card.addEventListener("click", () => {
+      settings.theme = val;
+      document.querySelectorAll(".settings-theme-card").forEach((c) => c.classList.remove("active"));
+      card.classList.add("active");
+      applyLive(val, settings.accentColor, settings.textSizeInterface, settings.textSizeChat, settings.sidebarVibrancy);
+      save();
+    });
+    themeWrap.appendChild(card);
+  }
+  wrap.appendChild(themeWrap);
+
+  // Color de acento
+  const accWrap = document.createElement("div");
+  accWrap.className = "settings-theme-grid";
+  const accents = [["blue", "Azul"], ["indigo", "Índigo"], ["emerald", "Esmeralda"], ["amber", "Ámbar"], ["graphite", "Grafito"]];
+  const al = document.createElement("label");
+  al.className = "settings-label";
+  al.textContent = "Color de acento";
+  accWrap.appendChild(al);
+  for (const [val, txt] of accents) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `settings-accent-card${settings.accentColor === val ? " active" : ""}`;
+    card.style.setProperty("--accent-swatch", accentMap(val));
+    card.textContent = txt;
+    card.addEventListener("click", () => {
+      settings.accentColor = val;
+      document.querySelectorAll(".settings-accent-card").forEach((c) => c.classList.remove("active"));
+      card.classList.add("active");
+      applyLive(settings.theme, val, settings.textSizeInterface, settings.textSizeChat, settings.sidebarVibrancy);
+      save();
+    });
+    accWrap.appendChild(card);
+  }
+  wrap.appendChild(accWrap);
+
+  // Vibrancy
+  addToggle(wrap, "Translucidez del sidebar", !!settings.sidebarVibrancy, (v) => {
+    settings.sidebarVibrancy = v;
+    applyLive(settings.theme, settings.accentColor, settings.textSizeInterface, settings.textSizeChat, v);
+    save();
+  }, "Aplica contraste y translucidéz sutil al sidebar.");
+
+  // Texto interfaz
+  addSelect(wrap, "Tamaño de texto de interfaz", settings.textSizeInterface, [["Pequeno", "Pequeño"], ["Normal", "Normal"], ["Grande", "Grande"]], (v) => {
+    settings.textSizeInterface = v;
+    applyLive(settings.theme, settings.accentColor, v, settings.textSizeChat, settings.sidebarVibrancy);
+    save();
+  });
+
+  // Texto chat
+  addSelect(wrap, "Tamaño de texto del chat", settings.textSizeChat, [["Pequeno", "Pequeño"], ["Normal", "Normal"], ["Grande", "Grande"]], (v) => {
+    settings.textSizeChat = v;
+    applyLive(settings.theme, settings.accentColor, settings.textSizeInterface, v, settings.sidebarVibrancy);
+    save();
+  });
+
+  return wrap;
+}
+
+function renderPythonEnv() {
+  const wrap = document.createElement("div");
+  const h = document.createElement("h3");
+  h.textContent = "Entornos Python / Conda";
+  wrap.appendChild(h);
+  const hint = document.createElement("div");
+  hint.className = "settings-hint";
+  hint.textContent = "Detección en solo lectura desde el proceso principal. Ningún código se ejecuta arbitrariamente.";
+  wrap.appendChild(hint);
+  const list = document.createElement("div");
+  list.className = "settings-env-list";
+  wrap.appendChild(list);
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn btn-primary btn-sm";
+  btn.textContent = "Detectar entornos";
+  btn.addEventListener("click", async () => {
+    list.innerHTML = "";
+    const loading = document.createElement("div");
+    loading.textContent = "Detectando...";
+    list.appendChild(loading);
+    try {
+      const res = await ogApi.env.detect();
+      list.innerHTML = "";
+      if (res.ok && res.envs && res.envs.length) {
+        for (const e of res.envs) {
+          const row = document.createElement("div");
+          row.className = "settings-env-item";
+          const kind = document.createElement("span");
+          kind.className = "settings-env-kind";
+          kind.textContent = e.kind;
+          const name = document.createElement("span");
+          name.className = "settings-env-name";
+          name.textContent = e.name;
+          const path = document.createElement("span");
+          path.className = "settings-env-path";
+          path.textContent = e.path;
+          const sel = document.createElement("button");
+          sel.type = "button";
+          sel.className = "btn btn-ghost btn-sm";
+          sel.textContent = "Usar";
+          sel.addEventListener("click", () => {
+            settings.pythonEnv = e.path;
+            save();
+          });
+          row.appendChild(kind);
+          row.appendChild(name);
+          row.appendChild(path);
+          row.appendChild(sel);
+          list.appendChild(row);
+        }
+      } else {
+        const empty = document.createElement("div");
+        empty.className = "settings-env-empty";
+        empty.textContent = "No se detectaron entornos Python/Conda.";
+        list.appendChild(empty);
+      }
+    } catch (e) {
+      list.innerHTML = "";
+      const err = document.createElement("div");
+      err.className = "settings-env-empty";
+      err.textContent = "Error al detectar entornos.";
+      list.appendChild(err);
+    }
+  });
+  wrap.appendChild(btn);
+  addText(wrap, "Intérprete activo", settings.pythonEnv || "", "Ruta al intérprete", (v) => { settings.pythonEnv = v; save(); }, "Ruta usada por la terminal del proyecto.");
+  return wrap;
+}
+
+function renderNotebooks() {
+  const wrap = document.createElement("div");
+  const h = document.createElement("h3");
+  h.textContent = "Cuadernos";
+  wrap.appendChild(h);
+  addToggle(wrap, "Autoguardado", !!settings.notebookAutoSave, (v) => { settings.notebookAutoSave = v; save(); }, "Guarda automáticamente los cambios de las celdas.");
+  addRow(wrap, "Ruta por defecto", (() => {
+    const d = document.createElement("div");
+    d.textContent = "Dentro del workspace activo (.vortex-notebook.json)";
+    return d;
+  })(), "Siempre restringida a la carpeta del proyecto activo.");
+  return wrap;
+}
+
+function renderNotifications() {
+  const wrap = document.createElement("div");
+  const h = document.createElement("h3");
+  h.textContent = "Notificaciones";
+  wrap.appendChild(h);
+  addToggle(wrap, "Aviso al finalizar respuestas largas", !!settings.notifications.longResponses, (v) => { settings.notifications.longResponses = v; save(); });
+  addToggle(wrap, "Aviso de cambio de tier T1 -> T2", !!settings.notifications.tierChange, (v) => { settings.notifications.tierChange = v; save(); });
+  addToggle(wrap, "Sonido discreto", !!settings.notifications.sound, (v) => { settings.notifications.sound = v; save(); });
+  return wrap;
+}
+
+function renderPrivacy() {
+  const wrap = document.createElement("div");
+  const h = document.createElement("h3");
+  h.textContent = "Privacidad";
+  wrap.appendChild(h);
+  addToggle(wrap, "Telemetría local", !!settings.privacy.telemetry, (v) => { settings.privacy.telemetry = v; save(); }, "Desactivada por defecto. Ninguna métrica sale del equipo.");
+  addRow(wrap, "Limpieza de historial", (() => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "btn btn-ghost btn-sm";
+    b.textContent = "Limpiar historial de chats";
+    b.addEventListener("click", async () => {
+      if (!confirm("¿Eliminar todo el historial de chats? Esta acción no se puede deshacer.")) return;
+      try {
+        const sessions = await ogApi.session.list();
+        for (const s of sessions) {
+          await ogApi.session.delete(s.id);
+        }
+        alert("Historial limpiado.");
+      } catch (e) {
+        alert("Error: " + escHtml(e.message));
+      }
+    });
+    return b;
+  })(), "Elimina todas las sesiones guardadas en disco.");
+  addRow(wrap, "Cifrado de llaves API", (() => {
+    const d = document.createElement("div");
+    d.textContent = "Cifrado local con safeStorage. Ninguna llave sale del equipo en texto claro.";
+    return d;
+  })(), "Confirmado: las llaves API se almacenan cifradas únicamente en src/main/.");
+  return wrap;
+}
+
+function renderShortcuts() {
+  const wrap = document.createElement("h3");
+  wrap.textContent = "Atajos";
+  const container = document.createElement("div");
+  container.className = "settings-shortcuts";
+  const rows = [
+    ["Ctrl+K", "Buscar en configuración / app"],
+    ["Ctrl+N", "Nuevo chat en el proyecto activo"],
+    ["Ctrl+,", "Abrir configuración"],
+    ["Ctrl+Shift+T", "Nueva terminal"],
+    ["Escape", "Cerrar menús y configuración"],
+  ];
+  for (const [key, desc] of rows) {
+    const row = document.createElement("div");
+    row.className = "settings-shortcut-row";
+    const k = document.createElement("div");
+    k.className = "settings-shortcut-key";
+    k.textContent = key;
+    const d = document.createElement("div");
+    d.className = "settings-shortcut-desc";
+    d.textContent = desc;
+    row.appendChild(k);
+    row.appendChild(d);
+    container.appendChild(row);
+  }
+  const outer = document.createElement("div");
+  outer.appendChild(wrap);
+  outer.appendChild(container);
+  return outer;
+}
+
+function renderAgentBehavior() {
+  const wrap = document.createElement("div");
+  const h = document.createElement("h3");
+  h.textContent = "Comportamiento del Agente";
+  wrap.appendChild(h);
+  addSelect(wrap, "Modo predeterminado", settings.agentMode, [["Code", "Code"], ["Architect", "Architect"], ["Ask", "Ask"], ["Debug", "Debug"]], (v) => { settings.agentMode = v; save(); });
+  addSelect(wrap, "Política de aprobación", settings.agentApproval, [["Auto", "Auto"], ["Preguntar antes de comandos", "Preguntar antes de comandos"]], (v) => { settings.agentApproval = v; save(); });
+  addText(wrap, "Límite máximo de contexto (tokens)", String(settings.maxContext || 50000), "50000", (v) => {
+    const n = parseInt(v, 10) || 50000;
+    settings.maxContext = n;
+    save();
+  }, "Tokens máximos del contexto de la sesión.");
+  addText(wrap, "Cooldown base de Auto Free (minutos)", String(settings.cooldownBase || 5), "1-30", (v) => {
+    const n = Math.min(Math.max(parseInt(v, 10) || 5, 1), 30);
+    settings.cooldownBase = n;
+    save();
+  }, "Minutos de cooldown base al rotar proveedores gratuitos.");
+  return wrap;
+}
+
+async function renderAIProviders() {
+  const wrap = document.createElement("div");
+  const h = document.createElement("h3");
+  h.textContent = "Proveedores de IA";
+  wrap.appendChild(h);
+
+  const cfgModels = (config && config.models) || [];
+  const providers = [
+    { id: "openrouter", name: "OpenRouter", hint: "Recomendado para Auto Free $0", base: "https://openrouter.ai/api/v1" },
+    { id: "groq", name: "Groq", hint: "Tier gratuito rápido", base: "https://api.groq.com/openai/v1" },
+    { id: "gemini", name: "Google AI Studio / Gemini", hint: "Tier gratuito", base: "https://generativelanguage.googleapis.com/v1beta/openai/" },
+  ];
+
+  const summary = document.createElement("div");
+  summary.className = "settings-hint";
+  summary.textContent = "Resumen Auto Free: modelos activos por nivel se calculan desde los proveedores configurados.";
+  wrap.appendChild(summary);
+
+  for (const p of providers) {
+    const card = document.createElement("div");
+    card.className = "settings-provider-card";
+    const head = document.createElement("div");
+    head.className = "settings-provider-head";
+    const name = document.createElement("div");
+    name.className = "settings-provider-name";
+    name.textContent = p.name;
+    head.appendChild(name);
+    const status = document.createElement("div");
+    status.className = "settings-provider-status settings-status-muted";
+    status.textContent = "Sin configurar";
+    head.appendChild(status);
+    card.appendChild(head);
+    const hint = document.createElement("div");
+    hint.className = "settings-hint";
+    hint.textContent = p.hint;
+    card.appendChild(hint);
+    const exists = cfgModels.find((m) => m.provider === p.id);
+    const hasKey = !!exists && !!exists.apiKey;
+    const keyInput = document.createElement("input");
+    keyInput.type = "password";
+    keyInput.className = "settings-input";
+    keyInput.placeholder = "sk-... (cifrada localmente)";
+    keyInput.value = "";
+    const modelInput = document.createElement("input");
+    modelInput.type = "text";
+    modelInput.className = "settings-input";
+    modelInput.placeholder = "Modelo (ej. deepseek/deepseek-chat:free)";
+    modelInput.value = exists && exists.activeModel ? exists.activeModel : "";
+    const row = document.createElement("div");
+    row.className = "settings-provider-actions";
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn btn-primary btn-sm";
+    saveBtn.textContent = hasKey ? "Actualizar (cifrado)" : "Guardar (cifrado)";
+    const testBtn = document.createElement("button");
+    testBtn.type = "button";
+    testBtn.className = "btn btn-ghost btn-sm";
+    testBtn.textContent = "Probar conexión";
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-ghost btn-sm danger";
+    delBtn.textContent = "Eliminar llave";
+    delBtn.style.display = hasKey ? "inline-flex" : "none";
+    row.appendChild(saveBtn);
+    row.appendChild(testBtn);
+    row.appendChild(delBtn);
+    card.appendChild(keyInput);
+    card.appendChild(modelInput);
+    card.appendChild(row);
+    wrap.appendChild(card);
+
+    saveBtn.addEventListener("click", async () => {
+      const apiKey = keyInput.value.trim();
+      const modelId = modelInput.value.trim() || null;
+      try {
+        const res = await ogApi.providers.save({ provider: p.id, baseUrl: p.base, apiKey, modelId, name: p.name });
+        if (res.ok) {
+          status.textContent = "Conectado";
+          status.className = "settings-provider-status settings-status-ok";
+          keyInput.value = "";
+          load();
+          renderNav();
+        } else {
+          status.textContent = "Error";
+          status.className = "settings-provider-status settings-status-err";
+        }
+      } catch (e) {
+        status.textContent = "Error";
+        status.className = "settings-provider-status settings-status-err";
+      }
+    });
+
+    testBtn.addEventListener("click", async () => {
+      const apiKey = keyInput.value.trim() || (exists ? exists.apiKey : "");
+      try {
+        const res = await ogApi.providers.test({ provider: p.id, baseUrl: p.base, apiKey });
+        if (res.ok) {
+          status.textContent = "Conectado";
+          status.className = "settings-provider-status settings-status-ok";
+        } else {
+          status.textContent = "Error de autenticación";
+          status.className = "settings-provider-status settings-status-err";
+        }
+      } catch (e) {
+        status.textContent = "Error de autenticación";
+        status.className = "settings-provider-status settings-status-err";
+      }
+    });
+
+    delBtn.addEventListener("click", async () => {
+      try {
+        await ogApi.providers.removeKey({ provider: p.id, name: p.name });
+        status.textContent = "Sin configurar";
+        status.className = "settings-provider-status settings-status-muted";
+        keyInput.value = "";
+        modelInput.value = "";
+        delBtn.style.display = "none";
+        load();
+        renderNav();
+      } catch (e) {
+        status.textContent = "Error";
+        status.className = "settings-provider-status settings-status-err";
+      }
+    });
+
+    if (hasKey) {
+      status.textContent = "Conectado";
+      status.className = "settings-provider-status settings-status-ok";
+      delBtn.style.display = "inline-flex";
+    }
+  }
+
+  return wrap;
+}
+
+async function renderLocalModelServer() {
+  const wrap = document.createElement("div");
+  const h = document.createElement("h3");
+  h.textContent = "Servidor de Modelos Local";
+  wrap.appendChild(h);
+  addRow(wrap, "URL", (() => {
+    const d = document.createElement("div");
+    d.textContent = "http://127.0.0.1:11434 (loopback obligatorio)";
+    return d;
+  })(), "Ollama restringida estrictamente a loopback.");
+  const list = document.createElement("div");
+  list.className = "settings-env-list";
+  wrap.appendChild(list);
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn btn-primary btn-sm";
+  btn.textContent = "Detectar modelos locales";
+  btn.addEventListener("click", async () => {
+    list.innerHTML = "";
+    const loading = document.createElement("div");
+    loading.textContent = "Consultando /api/tags...";
+    list.appendChild(loading);
+    try {
+      const res = await ogApi.ollama.listModels();
+      list.innerHTML = "";
+      if (res.ok && res.models && res.models.length) {
+        for (const m of res.models) {
+          const row = document.createElement("div");
+          row.className = "settings-env-item";
+          const name = document.createElement("span");
+          name.className = "settings-env-name";
+          name.textContent = m.name;
+          const sel = document.createElement("button");
+          sel.type = "button";
+          sel.className = "btn btn-ghost btn-sm";
+          sel.textContent = "Seleccionar para Auto Free";
+          sel.addEventListener("click", () => {
+            settings.pythonEnv = m.id;
+            save();
+          });
+          row.appendChild(name);
+          row.appendChild(sel);
+          list.appendChild(row);
+        }
+      } else {
+        const empty = document.createElement("div");
+        empty.className = "settings-env-empty";
+        empty.textContent = "Ollama no alcanzable o sin modelos.";
+        list.appendChild(empty);
+      }
+    } catch (e) {
+      list.innerHTML = "";
+      const err = document.createElement("div");
+      err.className = "settings-env-empty";
+      err.textContent = "Error al consultar Ollama.";
+      list.appendChild(err);
+    }
+  });
+  wrap.appendChild(btn);
+  return wrap;
+}
+
+// ---------- Guardado ----------
+async function save() {
+  try {
+    const next = { ...config, settings };
+    await ogApi.settings.update(next);
+    config = next;
+  } catch (e) {
+    // silencioso
+  }
+}
+
+// ---------- Apertura / cierre ----------
+async function openSettings() {
+  await load();
+  renderNav();
+  if (!activeSection) await openSection("about");
+  modal.style.display = "flex";
+}
+
+function closeSettings() {
+  modal.style.display = "none";
+  activeSection = null;
+}
+
+function init() {
+  btnBack?.addEventListener("click", closeSettings);
+  backdrop?.addEventListener("click", (e) => { if (e.target === backdrop) closeSettings(); });
+  inputSearch?.addEventListener("input", () => {
+    activeSection = null;
+    renderNav();
+    detailBody.innerHTML = "";
+    detailTitle.textContent = "Selecciona una sección";
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey && e.key === ",") || (e.ctrlKey && e.shiftKey && e.key === "P")) {
+      e.preventDefault();
+      if (modal.style.display === "flex") closeSettings();
+      else openSettings();
+    }
+    if (modal.style.display === "flex" && e.key === "Escape") {
+      closeSettings();
+    }
+  });
+}
+
+export { openSettings, init };

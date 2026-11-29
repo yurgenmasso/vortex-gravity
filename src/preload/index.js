@@ -37,15 +37,40 @@ contextBridge.exposeInMainWorld("ogApi", {
   },
   workspace: {
     open: () => ipcRenderer.invoke("workspace:open"),
+    list: () => ipcRenderer.invoke("workspace:list"),
+    add: () => ipcRenderer.invoke("workspace:add"),
+    remove: (id) => ipcRenderer.invoke("workspace:remove", { id }),
+    setActive: (wsPath) => ipcRenderer.invoke("workspace:setActive", { path: wsPath }),
   },
   files: {
     tree: (workspace) => ipcRenderer.invoke("files:tree", { workspace }),
     read: (opts) => ipcRenderer.invoke("files:read", opts),
     write: (opts) => ipcRenderer.invoke("files:write", opts),
   },
+  notebook: {
+    list: (workspace) => ipcRenderer.invoke("notebook:list", { workspace }),
+    read: (opts) => ipcRenderer.invoke("notebook:read", opts),
+    write: (opts) => ipcRenderer.invoke("notebook:write", opts),
+  },
   changes: {
     list: (workspace) => ipcRenderer.invoke("changes:list", { workspace }),
     diff: (opts) => ipcRenderer.invoke("changes:diff", opts),
+    branch: (opts) => ipcRenderer.invoke("changes:branch", opts),
+  },
+  providers: {
+    save: (opts) => ipcRenderer.invoke("providers:save", opts),
+    test: (opts) => ipcRenderer.invoke("providers:test", opts),
+    removeKey: (opts) => ipcRenderer.invoke("providers:removeKey", opts),
+  },
+  env: {
+    detect: () => ipcRenderer.invoke("env:detect"),
+  },
+  ollama: {
+    listModels: () => ipcRenderer.invoke("ollama:listModels"),
+  },
+  settings: {
+    get: () => ipcRenderer.invoke("config:get"),
+    update: (cfg) => ipcRenderer.invoke("config:set", cfg),
   },
   terminal: {
     spawn: (opts) => ipcRenderer.invoke("terminal:spawn", opts),
@@ -76,4 +101,12 @@ contextBridge.exposeInMainWorld("ogApi", {
     getUrl: (name) => ipcRenderer.invoke("asset:getUrl", name),
     getMonacoBaseUrl: () => ipcRenderer.invoke("asset:getMonacoBaseUrl"),
   },
+});
+
+// Captura global de errores del preload (sin imprimir secretos ni contenido)
+window.addEventListener("error", (e) => {
+  try { console.error("[PRELOAD ERROR]", e.message || String(e), e.filename || "", e.lineno || ""); } catch (_) {}
+});
+window.addEventListener("unhandledrejection", (e) => {
+  try { console.error("[PRELOAD UNHANDLED]", String(e.reason || e)); } catch (_) {}
 });
