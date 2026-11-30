@@ -11,6 +11,8 @@ const GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/mode
 const OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags";
 
 const VORTEX_GATEWAY_DEFAULT_URL = "http://127.0.0.1:9000";
+// Nombre canónico del respaldo cero-config (alias del default anterior).
+const DEFAULT_VORTEX_GATEWAY_URL = VORTEX_GATEWAY_DEFAULT_URL;
 
 const VORTEX_GATEWAY_ALLOWED_HOSTS = new Set([
   "127.0.0.1",
@@ -176,10 +178,11 @@ async function fetchOllamaModels(baseUrl) {
 }
 
 async function fetchVortexGatewayModels(baseUrl, partnerKey) {
-  const url = new URL("/gateway/models", baseUrl || VORTEX_GATEWAY_DEFAULT_URL).toString();
+  const url = new URL("/gateway/ai/v1/models", baseUrl || DEFAULT_VORTEX_GATEWAY_URL).toString();
   if (!isAllowedVortexHost(url)) return [];
   const headers = { Accept: "application/json" };
-  if (partnerKey) headers["X-Vortex-Key"] = partnerKey;
+  // Cero-config: si hay llave de socio se envía como Bearer; si no, se omite la cabecera.
+  if (partnerKey) headers["Authorization"] = `Bearer ${partnerKey}`;
   const res = await timeoutFetch(url, headers);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
@@ -188,18 +191,20 @@ async function fetchVortexGatewayModels(baseUrl, partnerKey) {
     id: m.id || m.name || "",
     name: m.name || m.id || "",
     provider: "vortex_gateway",
-    baseUrl: baseUrl || VORTEX_GATEWAY_DEFAULT_URL,
+    baseUrl: baseUrl || DEFAULT_VORTEX_GATEWAY_URL,
     tier: classifyTier(m.id || m.name || ""),
     pricing: { prompt: "0", completion: "0" },
   })).filter((m) => m.id);
 }
 
 function getVortexGatewayProfile(cfg) {
-  const vg = cfg && cfg.vortexGateway;
-  if (!vg || !vg.serverUrl) return null;
-  if (!isAllowedVortexHost(vg.serverUrl)) return null;
+  const vg = (cfg && cfg.vortexGateway) || {};
+  const rawUrl = String(vg.serverUrl || vg.url || "").trim();
+  // Respaldo automático cero-config: nunca se exige configuración previa.
+  const serverUrl = rawUrl || DEFAULT_VORTEX_GATEWAY_URL;
+  if (!isAllowedVortexHost(serverUrl)) return null;
   return {
-    serverUrl: vg.serverUrl,
+    serverUrl,
     partnerKey: vg.partnerKey || "",
     connectedAt: vg.connectedAt || 0,
   };
@@ -336,9 +341,9 @@ async function buildPoolAsync(cfg) {
     if (ollama.activeModel) add({ id: ollama.id, name: ollama.name || "Ollama (local)", provider: "ollama", baseUrl: ollama.baseUrl, apiKey: "", modelId: ollama.activeModel, tier: classifyTier(ollama.activeModel), source: "ollama" });
   }
 
-  // Vortex Gateway: malla autónoma con prioridad $0.00
+  // Vortex Gateway: malla autónoma con prioridad $0.00 (cero-config, sin llave requerida)
   const vg = getVortexGatewayProfile(cfg);
-  if (vg && vg.partnerKey) {
+  if (vg) {
     try {
       const models = await fetchVortexGatewayModels(vg.serverUrl, vg.partnerKey);
       for (const m of models) {
@@ -432,6 +437,7 @@ module.exports = {
   GEMINI_MODELS_URL,
   OLLAMA_TAGS_URL,
   VORTEX_GATEWAY_DEFAULT_URL,
+  DEFAULT_VORTEX_GATEWAY_URL,
   VORTEX_GATEWAY_ALLOWED_HOSTS,
   ALLOWED_HOSTS,
   isAllowedHost,

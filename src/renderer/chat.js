@@ -922,9 +922,9 @@ async function updateStatusBar() {
     const st = await state.ogApi.free.status({ tierPreference: 1 });
     const sel = st.selected;
     let text = "Sin llave gratuita";
-    if (sel && !sel.error) {
-      const tierText = sel.tier === 1 ? "Listo" : "Respaldo";
-      text = `T${sel.tier} ${tierText}`;
+    if (st.hasFreeProvider || (sel && !sel.error)) {
+      const tierText = sel && sel.tier === 1 ? "Listo" : "Respaldo";
+      text = sel && sel.tier ? `T${sel.tier} ${tierText}` : "Auto Free listo";
     } else if (sel && sel.error === "NO_FREE_PROVIDER_CONFIGURED") {
       text = "Sin llave gratuita";
     }

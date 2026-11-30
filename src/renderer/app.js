@@ -612,16 +612,23 @@ async function checkForUpdates() {
     const data = await res.json();
     const latest = data.tag_name || data.name || "";
     const version = cleanSemver(latest);
-    if (version && semverGt(version, current)) {
-      updateMsg.textContent = `Nueva versión v${version} disponible`;
-      updateBar.style.display = "flex";
-      updateDescBtn?.addEventListener("click", () => {
-        ogApi.shell.openExternal("https://github.com/yurgenmasso/vortex-gravity/releases/latest");
-      });
-      updateCloseBtn?.addEventListener("click", () => {
-        updateBar.style.display = "none";
-      });
-    }
+    if (!version || !semverGt(version, current)) return;
+    const hasExeAsset = Array.isArray(data.assets) && data.assets.some((a) => {
+      const name = String(a.name || "");
+      const url = String(a.browser_download_url || "");
+      return name.endsWith(".exe")
+        && name.includes(version)
+        && url.startsWith("https://github.com/yurgenmasso/vortex-gravity/releases/download/");
+    });
+    if (!hasExeAsset) return;
+    updateMsg.textContent = `Nueva versión v${version} disponible`;
+    updateBar.style.display = "flex";
+    updateDescBtn.onclick = () => {
+      ogApi.shell.openExternal("https://github.com/yurgenmasso/vortex-gravity/releases/latest");
+    };
+    updateCloseBtn.onclick = () => {
+      updateBar.style.display = "none";
+    };
   } catch (_) {
     // silencioso
   }

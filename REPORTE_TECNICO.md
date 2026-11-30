@@ -219,3 +219,10 @@ node node_modules/electron/install.js
 - `src/renderer/models.js` (detectModels/testConnection envían modelProfileId, editModel preserva clave existente si se deja vacío, renderProfiles muestra [clave guardada])
 - `src/renderer/markdown.js` (**reescrito: sanitización XSS estricta — escape & < > " ', enlaces solo http/https con rel="noopener noreferrer", rechazo javascript:/data:/file:/vbscript:**)
 - `tests/router_and_chats.test.js` (nuevo: 48 pruebas headless — freeRouter clasificación T1/T2/T3, descenso T1→T2→T3, recuperación cooldown, límites de reintento, clasificación por nombre real, XSS markdown, verificación estática ogApi)
+
+## v1.4.3 — Auto Free cero-config y release (2026-11-30)
+
+- **Auto Free gestionado por defecto (cero-config):** `vortexGateway` usa `DEFAULT_VORTEX_GATEWAY_URL` (`http://127.0.0.1:9000`) como respaldo automático; no se exige configuración ni llave guardada. `fetchVortexGatewayModels` y `attemptVortexStream` operan contra el pool público `$0.00` (`model: "auto_free"`, `max_tokens <= 2048`, sin cabecera `Authorization`); si existe `vortexGateway.apiKey` se envía `Authorization: Bearer`. Se mantiene validación estricta de host (`isAllowedVortexHost`) y `redirect: 'error'`.
+- **`hasFreeProvider`:** `free:status` y `models:catalog` reportan el pool Auto Free como listo cuando el Gateway responde, de modo que `chat.js` no muestra el aviso de configurar API al abrir la app.
+- **Fix `.update-bar` / `checkForUpdates` anti-bucle:** el verificador de actualizaciones compara semver y solo abre la barra cuando hay un `.exe` válido del release; se evita el bucle de reapertura.
+- **Versión:** `package.json` → `1.4.3`.

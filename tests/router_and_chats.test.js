@@ -880,9 +880,11 @@ describe("PASO B1: Vortex Gateway fetchVortexGatewayModels y getVortexGatewayPro
   const realFetch = globalThis.fetch;
   afterEach(() => { globalThis.fetch = realFetch; });
 
-  it("getVortexGatewayProfile retorna null sin configuración", () => {
+  it("getVortexGatewayProfile usa el default cero-config sin configuración", () => {
     const cfg = { theme: "claro", models: [], sessions: [], workspaces: [] };
-    assert.strictEqual(freeRouter.getVortexGatewayProfile(cfg), null);
+    const prof = freeRouter.getVortexGatewayProfile(cfg);
+    assert.strictEqual(prof.serverUrl, "http://127.0.0.1:9000");
+    assert.strictEqual(prof.partnerKey, "");
   });
 
   it("getVortexGatewayProfile retorna perfil con serverUrl y partnerKey", () => {

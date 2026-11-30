@@ -8,6 +8,9 @@ const { TOOLS, MAX_ITERATIONS, executeTool, xmlFallbackSystemPrompt, resolveSafe
 const freeRouter = require("./freeRouter");
 const { isAllowedHost, isAllowedVortexHost, getVortexGatewayProfile } = freeRouter;
 
+// URL por defecto del Vortex Gateway (Auto Free cero-config).
+const DEFAULT_VORTEX_GATEWAY_URL = "http://127.0.0.1:9000";
+
 const USER_DATA = app.getPath("userData");
 const CONFIG_PATH = path.join(USER_DATA, "config.json");
 const SESSIONS_DIR = path.join(USER_DATA, "sessions");
@@ -151,7 +154,8 @@ function defaultConfig() {
     sessions: [],
     workspaces: [],
     vortexGateway: {
-      serverUrl: "",
+      serverUrl: DEFAULT_VORTEX_GATEWAY_URL,
+      url: DEFAULT_VORTEX_GATEWAY_URL,
       partnerKeyEncrypted: "",
       connectedAt: 0,
     },
@@ -165,6 +169,16 @@ function readConfig() {
     const cfg = JSON.parse(raw);
     const def = defaultConfig();
     const result = { ...def, ...cfg, models: cfg.models || def.models, sessions: cfg.sessions || [] };
+    // Respaldo cero-config: si no hay gateway configurado o la URL está vacía,
+    // se usa DEFAULT_VORTEX_GATEWAY_URL como valor por defecto.
+    if (!result.vortexGateway || typeof result.vortexGateway !== "object") {
+      result.vortexGateway = def.vortexGateway;
+    }
+    const vgUrl = String(result.vortexGateway.serverUrl || result.vortexGateway.url || "").trim();
+    if (!vgUrl) {
+      result.vortexGateway.serverUrl = DEFAULT_VORTEX_GATEWAY_URL;
+      result.vortexGateway.url = DEFAULT_VORTEX_GATEWAY_URL;
+    }
     for (const m of result.models) {
       if (m.apiKeyEncrypted) {
         m.apiKey = decryptApiKey(m.apiKeyEncrypted);
@@ -509,9 +523,10 @@ ipcMain.handle("models:catalog", async () => {
     });
   }
 
-  // Vortex Gateway: modelos de malla autónoma
+  // Vortex Gateway: modelos de malla autónoma (cero-config, sin llave requerida)
   const vg = getVortexGatewayProfile(cfg);
-  if (vg && vg.partnerKey) {
+  let vgOk = false;
+  if (vg) {
     try {
       const vgModels = await freeRouter.fetchVortexGatewayModels(vg.serverUrl, vg.partnerKey);
       for (const m of vgModels) {
@@ -520,6 +535,7 @@ ipcMain.handle("models:catalog", async () => {
           priceLabel: priceLabel(m.pricing?.prompt, m.pricing?.completion),
         });
       }
+      vgOk = vgModels.length > 0;
     } catch (_) {
       // Vortex Gateway no alcanzable: se omite del catálogo
     }
@@ -530,8 +546,11 @@ ipcMain.handle("models:catalog", async () => {
     priceLabel: priceLabel(m.pricing?.prompt, m.pricing?.completion),
   }))];
 
+  // Auto Free listo si el Gateway respondió o hay cualquier modelo $0 en el catálogo.
+  const hasFreeProvider = vgOk || out.some((m) => m.priceLabel === "Free" || m.pricing?.prompt === "0");
+
   catalogCache = { models: out, fetchedAt: now };
-  return { ok: true, models: out, cached: false };
+  return { ok: true, models: out, cached: false, hasFreeProvider };
 });
 
 ipcMain.handle("models:test", async (_, { modelProfileId }) => {
@@ -766,7 +785,7 @@ async function attemptFreeStream(sender, id, model, baseUrl, apiKey, messages, c
 }
 
 async function attemptVortexStream(sender, id, model, baseUrl, apiKey, messages, controller, modelMeta) {
-  const url = new URL("/chat/completions", baseUrl || freeRouter.VORTEX_GATEWAY_DEFAULT_URL).toString();
+  const url = new URL("/gateway/ai/v1/chat/completions", baseUrl || freeRouter.VORTEX_GATEWAY_DEFAULT_URL).toString();
   if (!isAllowedVortexHost(url)) {
     return { ok: false, error: "Host Vortex Gateway no permitido", retryable: false };
   }
@@ -777,8 +796,15 @@ async function attemptVortexStream(sender, id, model, baseUrl, apiKey, messages,
     "X-Vortex-Model": model,
     "X-Vortex-Tier": String(modelMeta ? modelMeta.tier : 1),
   };
+  // Cero-config: con llave se autentica; sin llave se usa el pool público auto_free.
   if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-  const body = { model, messages, stream: true, temperature: 0.7, max_tokens: 4096 };
+  const body = {
+    model: apiKey ? model : "auto_free",
+    messages,
+    stream: true,
+    temperature: 0.7,
+    max_tokens: apiKey ? 4096 : 2048,
+  };
 
   let res;
   try {
@@ -1399,6 +1425,8 @@ ipcMain.handle("free:status", async (_, { tierPreference = 1 } = {}) => {
   } else {
     status.selected = { error: selection.error };
   }
+  // Auto Free listo (cero-config) cuando hay al menos un proveedor $0 disponible.
+  status.hasFreeProvider = !selection.error || pool.length > 0;
   for (const [id, entry] of freeRouter.coolDown) {
     status.coolDown[id] = entry.until;
   }
