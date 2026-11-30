@@ -28,11 +28,13 @@ const {
   markCoolDown,
   clearCoolDown,
   selectFreeModel,
+  selectFreeModelAsync,
   isRetryableError,
   parseRetryAfter,
   estimateTokens,
   MAX_RETRIES_PER_TURN,
   getUserFreeProfiles,
+  isAllowedVortexHost,
 } = freeRouter;
 const coolDown = freeRouter.coolDown;
 
@@ -53,6 +55,7 @@ const PRELOAD = readFileSync(path.join(ROOT, "src", "preload", "index.js"), "utf
 function resetRouterState() {
   coolDown.clear();
   resetTime();
+  freeRouter.cache = { models: null, fetchedAt: 0 };
 }
 
 // ── Helpers locales (mirror de chat.js/styles) ──
@@ -394,6 +397,79 @@ describe("estrés: ráfaga de telemetría (1,000 actualizaciones)", () => {
 
   it("context_length = 0 no rompe el cálculo del anillo", () => {
     assert.strictEqual(clampPctTest(0), 0);
+  });
+});
+
+// ── Tests nuevos PASO B1: Vortex Gateway (malla autónoma) ──
+describe("estrés B1: Vortex Gateway hosts y selección prioritaria", () => {
+  const vgHosts = [
+    "http://127.0.0.1:9000/gateway/models",
+    "http://localhost:9000/gateway/models",
+    "https://gateway.vortexcore.space/gateway/models",
+    "https://abc.trycloudflare.com/gateway/models",
+  ];
+  for (const url of vgHosts) {
+    it(`acepta host Vortex Gateway válido: ${url}`, () => {
+      assert.strictEqual(freeRouter.isAllowedVortexHost(url), true);
+    });
+  }
+
+  const vgMaliciosos = [
+    "https://evil.vortexcore.space.evil.com/x",
+    "https://evil.trycloudflare.com.evil.com/x",
+    "http://127.0.0.1:9001/x",
+    "https://evil.com/gateway/models",
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+  ];
+  for (const url of vgMaliciosos) {
+    it(`rechaza host Vortex Gateway no permitido: ${url}`, () => {
+      assert.strictEqual(freeRouter.isAllowedVortexHost(url), false);
+    });
+  }
+});
+
+describe("estrés B1: selectFreeModelAsync con Vortex Gateway", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  it("Vortex Gateway tiene prioridad sobre T1 cuando está conectado", async () => {
+    resetRouterState();
+    globalThis.fetch = async (url) => ({
+      ok: true,
+      json: async () => ({ models: [{ id: "vortex-m", name: "Vortex M" }] }),
+    });
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [
+        { id: "deepseek-provider", name: "OpenRouter T1", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-or-...", models: [], activeModel: "deepseek/deepseek-chat:free" },
+      ],
+      sessions: [],
+      workspaces: [],
+      vortexGateway: { serverUrl: "http://127.0.0.1:9000", partnerKey: "vk_key", connectedAt: Date.now() },
+    };
+    const sel = await freeRouter.selectFreeModelAsync(cfg);
+    assert.strictEqual(sel.error, undefined);
+    assert.strictEqual(sel.model.provider, "vortex_gateway");
+    assert.strictEqual(sel.reason, "vortex_gateway");
+  });
+
+  it("selectFreeModelAsync degrada a T1 cuando Vortex Gateway no está conectado", async () => {
+    resetRouterState();
+    globalThis.fetch = async () => { throw new Error("no network"); };
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [
+        { id: "deepseek-provider", name: "OpenRouter T1", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-or-...", models: [], activeModel: "deepseek/deepseek-chat:free" },
+      ],
+      sessions: [],
+      workspaces: [],
+    };
+    const sel = await freeRouter.selectFreeModelAsync(cfg);
+    assert.strictEqual(sel.error, undefined);
+    assert.strictEqual(sel.reason, "tier-1");
   });
 });
 

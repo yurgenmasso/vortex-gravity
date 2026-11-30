@@ -90,6 +90,11 @@ export function initChat(ogApi) {
   });
 
   ;(async () => {
+    let vorConnected = false;
+    try {
+      const vres = await state.ogApi.vortex.status();
+      vorConnected = !!vres && !!vres.connected;
+    } catch (_) {}
     try {
       const sel = await state.ogApi.free.select({ tierPreference: 1 });
       if (sel.ok) {
@@ -97,19 +102,26 @@ export function initChat(ogApi) {
         state.autoFreeTier = `T${sel.tier}`;
         state.autoFreeModelName = sel.model.name;
         state.autoFreeProvider = sel.model.provider;
+        if (sel.model.provider === "vortex_gateway" && vorConnected) {
+          state.autoFreeModelName = sel.model.name + " (Vortex Core)";
+        }
       } else {
         state.autoFree = null;
         state.autoFreeTier = "T1";
         state.autoFreeModelName = null;
         state.autoFreeProvider = null;
-        showNoFreeProviderNotice();
+        if (!vorConnected) {
+          showNoFreeProviderNotice();
+        }
       }
     } catch (_) {
       state.autoFree = null;
       state.autoFreeTier = "T1";
       state.autoFreeModelName = null;
       state.autoFreeProvider = null;
-      showNoFreeProviderNotice();
+      if (!vorConnected) {
+        showNoFreeProviderNotice();
+      }
     }
     updateAutoFreeUI();
     updateStatusBar();
@@ -939,7 +951,7 @@ function showNoFreeProviderNotice() {
   if (existing) return;
   const div = document.createElement("div");
   div.className = "message assistant error-msg no-free-notice";
-  div.innerHTML = `<div class="msg-content"><div style="margin-bottom:8px">No hay proveedor gratuito ($0) configurado. Agrega una llave de OpenRouter, Groq o Gemini, o ejecuta Ollama localmente.</div><button class="btn btn-primary btn-sm" id="nb-configure-free">Configurar llave gratuita ($0)</button></div>`;
+  div.innerHTML = `<div class="msg-content"><div style="margin-bottom:8px">No hay proveedor gratuito ($0) configurado. Conecta a Vortex Gateway (Cuenta → Vortex Core) o agrega una llave de OpenRouter, Groq o Gemini en Configuración, o ejecuta Ollama localmente.</div><button class="btn btn-primary btn-sm" id="nb-configure-free">Configurar llave gratuita ($0)</button></div>`;
   messagesEl.appendChild(div);
   const btn = div.querySelector("#nb-configure-free");
   btn.addEventListener("click", () => {

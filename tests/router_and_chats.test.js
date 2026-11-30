@@ -41,11 +41,15 @@ const {
   markCoolDown,
   clearCoolDown,
   selectFreeModel,
+  selectFreeModelAsync,
   isRetryableError,
   parseRetryAfter,
   estimateTokens,
   MAX_RETRIES_PER_TURN,
   getUserFreeProfiles,
+  isAllowedVortexHost,
+  fetchVortexGatewayModels,
+  getVortexGatewayProfile,
 } = freeRouter;
 const coolDown = freeRouter.coolDown;
 
@@ -83,6 +87,7 @@ function ogApiCallsIn(rendererSource) {
 function resetRouterState() {
   coolDown.clear();
   resetTime();
+  freeRouter.cache = { models: null, fetchedAt: 0 };
 }
 
 // ── Configs de prueba con IDs que coinciden con keywords de tier ──
@@ -838,6 +843,143 @@ describe("PASO A7: menú + de 6 vistas en barra superior", () => {
   it("styles.css .tab-menu tiene z-index:1000", () => {
     const CSS = readFileSync(path.join(ROOT, "src", "renderer", "styles.css"), "utf8");
     assert.ok(/\.tab-menu\s*\{[\s\S]*?z-index:\s*1000/.test(CSS), ".tab-menu debe tener z-index:1000");
+  });
+});
+
+// ── Tests nuevos PASO B1: Vortex Gateway (malla autónoma) ──
+describe("PASO B1: Vortex Gateway hosts y validación", () => {
+  const vgHosts = [
+    "http://127.0.0.1:9000/gateway/models",
+    "http://localhost:9000/gateway/models",
+    "https://gateway.vortexcore.space/gateway/models",
+    "https://abc.trycloudflare.com/gateway/models",
+    "https://subdomain.vortexcore.space/path",
+  ];
+  for (const url of vgHosts) {
+    it(`acepta host Vortex Gateway válido: ${url}`, () => {
+      assert.strictEqual(freeRouter.isAllowedVortexHost(url), true);
+    });
+  }
+
+  const vgMaliciosos = [
+    "https://evil.vortexcore.space.evil.com/x",
+    "https://evil.trycloudflare.com.evil.com/x",
+    "http://127.0.0.1:9001/x",
+    "https://evil.com/gateway/models",
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+  ];
+  for (const url of vgMaliciosos) {
+    it(`rechaza host Vortex Gateway no permitido: ${url}`, () => {
+      assert.strictEqual(freeRouter.isAllowedVortexHost(url), false);
+    });
+  }
+});
+
+describe("PASO B1: Vortex Gateway fetchVortexGatewayModels y getVortexGatewayProfile", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  it("getVortexGatewayProfile retorna null sin configuración", () => {
+    const cfg = { theme: "claro", models: [], sessions: [], workspaces: [] };
+    assert.strictEqual(freeRouter.getVortexGatewayProfile(cfg), null);
+  });
+
+  it("getVortexGatewayProfile retorna perfil con serverUrl y partnerKey", () => {
+    const cfg = {
+      theme: "claro",
+      models: [],
+      sessions: [],
+      workspaces: [],
+      vortexGateway: { serverUrl: "http://127.0.0.1:9000", partnerKey: "vk_123.secret", connectedAt: Date.now() },
+    };
+    const prof = freeRouter.getVortexGatewayProfile(cfg);
+    assert.strictEqual(prof.serverUrl, "http://127.0.0.1:9000");
+    assert.strictEqual(prof.partnerKey, "vk_123.secret");
+    assert.ok(Number.isFinite(prof.connectedAt));
+  });
+
+  it("getVortexGatewayProfile rechaza host no permitido", () => {
+    const cfg = {
+      theme: "claro",
+      models: [],
+      sessions: [],
+      workspaces: [],
+      vortexGateway: { serverUrl: "https://evil.com/gateway", partnerKey: "key", connectedAt: Date.now() },
+    };
+    assert.strictEqual(freeRouter.getVortexGatewayProfile(cfg), null);
+  });
+
+  it("fetchVortexGatewayModels mapea modelos con precio 0 y provider vortex_gateway", async () => {
+    globalThis.fetch = async (url) => ({
+      ok: true,
+      json: async () => ({ models: [
+        { id: "vortex-model-1", name: "Vortex Model 1" },
+        { id: "vortex-model-2", name: "Vortex Model 2" },
+      ] }),
+    });
+    const models = await freeRouter.fetchVortexGatewayModels("http://127.0.0.1:9000", "vk_key");
+    assert.strictEqual(models.length, 2);
+    assert.strictEqual(models[0].provider, "vortex_gateway");
+    assert.strictEqual(models[0].id, "vortex-model-1");
+    assert.strictEqual(models[0].pricing.prompt, "0");
+    assert.strictEqual(models[0].pricing.completion, "0");
+  });
+
+  it("fetchVortexGatewayModels rechaza host no permitido", async () => {
+    const models = await freeRouter.fetchVortexGatewayModels("https://evil.com/gateway", "key");
+    assert.deepStrictEqual(models, []);
+  });
+});
+
+describe("PASO B1: selectFreeModelAsync prioriza Vortex Gateway", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  it("selectFreeModelAsync selecciona Vortex Gateway antes que T1→T2→T3", async () => {
+    resetRouterState();
+    globalThis.fetch = async (url) => ({
+      ok: true,
+      json: async () => ({ models: [{ id: "vortex-model-1", name: "Vortex Model 1" }] }),
+    });
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [
+        { id: "deepseek-provider", name: "OpenRouter T1", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-or-...", models: [], activeModel: "deepseek/deepseek-chat:free" },
+      ],
+      sessions: [],
+      workspaces: [],
+      vortexGateway: { serverUrl: "http://127.0.0.1:9000", partnerKey: "vk_key", connectedAt: Date.now() },
+    };
+    const sel = await freeRouter.selectFreeModelAsync(cfg);
+    assert.strictEqual(sel.error, undefined);
+    assert.strictEqual(sel.model.provider, "vortex_gateway");
+    assert.strictEqual(sel.reason, "vortex_gateway");
+  });
+
+  it("selectFreeModelAsync degrada a T1→T2→T3 cuando Vortex Gateway no está configurado", async () => {
+    resetRouterState();
+    globalThis.fetch = async () => { throw new Error("no network"); };
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [
+        { id: "deepseek-provider", name: "OpenRouter T1", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-or-...", models: [], activeModel: "deepseek/deepseek-chat:free" },
+      ],
+      sessions: [],
+      workspaces: [],
+    };
+    const sel = await freeRouter.selectFreeModelAsync(cfg);
+    assert.strictEqual(sel.error, undefined);
+    assert.strictEqual(sel.reason, "tier-1");
+  });
+
+  it("selectFreeModelAsync retorna NO_FREE_PROVIDER_CONFIGURED sin fuentes", async () => {
+    resetRouterState();
+    const cfg = { theme: "claro", activeModelId: null, models: [], sessions: [], workspaces: [] };
+    const sel = await freeRouter.selectFreeModelAsync(cfg);
+    assert.strictEqual(sel.error, "NO_FREE_PROVIDER_CONFIGURED");
   });
 });
 

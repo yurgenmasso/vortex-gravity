@@ -10,6 +10,34 @@ const GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models";
 const GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 const OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags";
 
+const VORTEX_GATEWAY_DEFAULT_URL = "http://127.0.0.1:9000";
+
+const VORTEX_GATEWAY_ALLOWED_HOSTS = new Set([
+  "127.0.0.1",
+  "localhost",
+  "vortexcore.space",
+  "trycloudflare.com",
+]);
+
+function isAllowedVortexHost(url) {
+  try {
+    const u = new URL(String(url));
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    if (u.username || u.password) return false;
+    const host = u.hostname;
+    const port = u.port;
+    // Loopback: solo puerto 9000 (puerto por defecto http si no se especifica)
+    if (host === "127.0.0.1" || host === "localhost") {
+      return port === "" || port === "9000";
+    }
+    if (VORTEX_GATEWAY_ALLOWED_HOSTS.has(host)) return true;
+    if (host.endsWith(".vortexcore.space") || host.endsWith(".trycloudflare.com")) return true;
+    return false;
+  } catch (_) {
+    return false;
+  }
+}
+
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_RETRIES_PER_TURN = 4;
@@ -147,6 +175,36 @@ async function fetchOllamaModels(baseUrl) {
   return (data.models || []).map((m) => ({ id: m.name, name: m.name, pricing: { prompt: "0", completion: "0" } }));
 }
 
+async function fetchVortexGatewayModels(baseUrl, partnerKey) {
+  const url = new URL("/gateway/models", baseUrl || VORTEX_GATEWAY_DEFAULT_URL).toString();
+  if (!isAllowedVortexHost(url)) return [];
+  const headers = { Accept: "application/json" };
+  if (partnerKey) headers["X-Vortex-Key"] = partnerKey;
+  const res = await timeoutFetch(url, headers);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  const models = data.models || data.data || [];
+  return models.map((m) => ({
+    id: m.id || m.name || "",
+    name: m.name || m.id || "",
+    provider: "vortex_gateway",
+    baseUrl: baseUrl || VORTEX_GATEWAY_DEFAULT_URL,
+    tier: classifyTier(m.id || m.name || ""),
+    pricing: { prompt: "0", completion: "0" },
+  })).filter((m) => m.id);
+}
+
+function getVortexGatewayProfile(cfg) {
+  const vg = cfg && cfg.vortexGateway;
+  if (!vg || !vg.serverUrl) return null;
+  if (!isAllowedVortexHost(vg.serverUrl)) return null;
+  return {
+    serverUrl: vg.serverUrl,
+    partnerKey: vg.partnerKey || "",
+    connectedAt: vg.connectedAt || 0,
+  };
+}
+
 function getUserFreeProfiles(cfg) {
   const profiles = [];
   for (const m of (cfg.models || [])) {
@@ -278,6 +336,28 @@ async function buildPoolAsync(cfg) {
     if (ollama.activeModel) add({ id: ollama.id, name: ollama.name || "Ollama (local)", provider: "ollama", baseUrl: ollama.baseUrl, apiKey: "", modelId: ollama.activeModel, tier: classifyTier(ollama.activeModel), source: "ollama" });
   }
 
+  // Vortex Gateway: malla autónoma con prioridad $0.00
+  const vg = getVortexGatewayProfile(cfg);
+  if (vg && vg.partnerKey) {
+    try {
+      const models = await fetchVortexGatewayModels(vg.serverUrl, vg.partnerKey);
+      for (const m of models) {
+        add({
+          id: `vortex_gateway::${m.id}`,
+          name: m.name || m.id,
+          provider: "vortex_gateway",
+          baseUrl: vg.serverUrl,
+          partnerKey: vg.partnerKey,
+          modelId: m.id,
+          tier: m.tier,
+          source: "vortex_gateway",
+        });
+      }
+    } catch (_) {
+      // Vortex Gateway no alcanzable: se omite como fuente activa
+    }
+  }
+
   return pool;
 }
 
@@ -290,6 +370,31 @@ function selectFreeModel(cfg) {
   if (pool.length === 0) {
     return { error: "NO_FREE_PROVIDER_CONFIGURED" };
   }
+  for (const tier of [1, 2, 3]) {
+    const candidates = pool.filter((m) => m.tier === tier);
+    if (candidates.length === 0) continue;
+    const sel = candidates[Math.floor(Math.random() * candidates.length)];
+    return { model: sel, tier, reason: `tier-${tier}` };
+  }
+  return { error: "NO_FREE_PROVIDER_CONFIGURED" };
+}
+
+/**
+ * Selección asíncrona de modelo gratuito con prioridad Vortex Gateway.
+ * Vortex Gateway (malla autónoma) se intenta primero; si no está disponible,
+ * se degrada a T1 -> T2 -> T3 (OpenRouter, Groq, Gemini, Ollama).
+ */
+async function selectFreeModelAsync(cfg) {
+  const pool = await buildPoolAsync(cfg);
+  if (pool.length === 0) {
+    return { error: "NO_FREE_PROVIDER_CONFIGURED" };
+  }
+  // Prioridad 1: Vortex Gateway (autónoma)
+  const vortex = pool.find((m) => m.provider === "vortex_gateway" && isCooledDown(m.id));
+  if (vortex) {
+    return { model: vortex, tier: vortex.tier, reason: "vortex_gateway" };
+  }
+  // Prioridad 2: T1 -> T2 -> T3
   for (const tier of [1, 2, 3]) {
     const candidates = pool.filter((m) => m.tier === tier);
     if (candidates.length === 0) continue;
@@ -326,21 +431,27 @@ module.exports = {
   GROQ_MODELS_URL,
   GEMINI_MODELS_URL,
   OLLAMA_TAGS_URL,
+  VORTEX_GATEWAY_DEFAULT_URL,
+  VORTEX_GATEWAY_ALLOWED_HOSTS,
   ALLOWED_HOSTS,
   isAllowedHost,
+  isAllowedVortexHost,
   classifyTier,
   isFreeModel,
   fetchOpenRouterModels,
   fetchGroqModels,
   fetchGeminiModels,
   fetchOllamaModels,
+  fetchVortexGatewayModels,
   getUserFreeProfiles,
+  getVortexGatewayProfile,
   buildPool,
   buildPoolAsync,
   isCooledDown,
   markCoolDown,
   clearCoolDown,
   selectFreeModel,
+  selectFreeModelAsync,
   isRetryableError,
   parseRetryAfter,
   estimateTokens,

@@ -6,7 +6,7 @@ const { URL } = require("node:url");
 
 const { TOOLS, MAX_ITERATIONS, executeTool, xmlFallbackSystemPrompt, resolveSafe } = require("./agent");
 const freeRouter = require("./freeRouter");
-const { isAllowedHost } = freeRouter;
+const { isAllowedHost, isAllowedVortexHost, getVortexGatewayProfile } = freeRouter;
 
 const USER_DATA = app.getPath("userData");
 const CONFIG_PATH = path.join(USER_DATA, "config.json");
@@ -150,6 +150,11 @@ function defaultConfig() {
     ],
     sessions: [],
     workspaces: [],
+    vortexGateway: {
+      serverUrl: "",
+      partnerKeyEncrypted: "",
+      connectedAt: 0,
+    },
   };
 }
 
@@ -166,6 +171,11 @@ function readConfig() {
       }
       if (!m.apiKey) m.apiKey = "";
     }
+    if (result.vortexGateway && result.vortexGateway.partnerKeyEncrypted) {
+      result.vortexGateway.partnerKey = decryptApiKey(result.vortexGateway.partnerKeyEncrypted);
+    } else if (result.vortexGateway) {
+      result.vortexGateway.partnerKey = "";
+    }
     return result;
   } catch (e) {
     return defaultConfig();
@@ -181,6 +191,10 @@ function writeConfig(cfg) {
         delete m.apiKey;
       }
     }
+  }
+  if (cfgToSave.vortexGateway && cfgToSave.vortexGateway.partnerKey) {
+    cfgToSave.vortexGateway.partnerKeyEncrypted = encryptApiKey(cfgToSave.vortexGateway.partnerKey);
+    delete cfgToSave.vortexGateway.partnerKey;
   }
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfgToSave, null, 2), "utf8");
   return { ok: true };
@@ -495,6 +509,22 @@ ipcMain.handle("models:catalog", async () => {
     });
   }
 
+  // Vortex Gateway: modelos de malla autónoma
+  const vg = getVortexGatewayProfile(cfg);
+  if (vg && vg.partnerKey) {
+    try {
+      const vgModels = await freeRouter.fetchVortexGatewayModels(vg.serverUrl, vg.partnerKey);
+      for (const m of vgModels) {
+        user.push({
+          ...m,
+          priceLabel: priceLabel(m.pricing?.prompt, m.pricing?.completion),
+        });
+      }
+    } catch (_) {
+      // Vortex Gateway no alcanzable: se omite del catálogo
+    }
+  }
+
   const out = [...user, ...remote.map((m) => ({
     ...m,
     priceLabel: priceLabel(m.pricing?.prompt, m.pricing?.completion),
@@ -552,7 +582,7 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
   if (useFree) {
     let lastErr = null;
     for (let attempt = 0; attempt < freeRouter.MAX_RETRIES_PER_TURN; attempt++) {
-      const sel = freeRouter.selectFreeModel(cfg);
+      const sel = await freeRouter.selectFreeModelAsync(cfg);
       if (sel.error) {
         sender.send("chat:error", id, "No hay proveedor gratuito configurado. Agrega una llave de OpenRouter, Groq o Gemini en Configuración, o instala Ollama localmente.");
         streams.delete(id);
@@ -560,9 +590,12 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
       }
       resolvedModel = sel.model.id;
       baseUrl = sel.model.baseUrl;
-      apiKey = sel.model.apiKey;
+      apiKey = sel.model.apiKey || sel.model.partnerKey || "";
+      const isVortex = sel.model.provider === "vortex_gateway";
       try {
-        const result = await attemptFreeStream(sender, id, resolvedModel, baseUrl, apiKey, messages, controller);
+        const result = isVortex
+          ? await attemptVortexStream(sender, id, resolvedModel, baseUrl, apiKey, messages, controller, sel.model)
+          : await attemptFreeStream(sender, id, resolvedModel, baseUrl, apiKey, messages, controller);
         if (result.ok) return { ok: true };
         lastErr = result.error;
         if (result.retryable && result.retryAfterMs) {
@@ -678,6 +711,74 @@ async function attemptFreeStream(sender, id, model, baseUrl, apiKey, messages, c
   };
   if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
   const body = buildBody(model, messages, apiKey);
+
+  let res;
+  try {
+    res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal, redirect: "error" });
+  } catch (e) {
+    return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
+  }
+  if (!res.ok) {
+    const txt = await res.text();
+    const retryable = freeRouter.isRetryableError(res.status);
+    let retryAfterMs = null;
+    if (retryable) {
+      retryAfterMs = freeRouter.parseRetryAfter(res.headers.raw ? res.headers.raw() : res.headers);
+    }
+    return { ok: false, error: `HTTP ${res.status}: ${txt}`, retryable, retryAfterMs };
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    while (true) {
+      if (controller.signal.aborted) { return { ok: true, aborted: true }; }
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        if (controller.signal.aborted) { return { ok: true, aborted: true }; }
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const payload = trimmed.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        try {
+          const json = JSON.parse(payload);
+          const choice = json.choices && json.choices[0];
+          const delta = choice && choice.delta ? choice.delta : {};
+          const content = delta.content || "";
+          const role = delta.role || "";
+          if (content || role) {
+            sender.send("chat:chunk", id, { content, role, done: false });
+          }
+        } catch (_) {}
+      }
+    }
+    sender.send("chat:end", id, false);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
+  }
+}
+
+async function attemptVortexStream(sender, id, model, baseUrl, apiKey, messages, controller, modelMeta) {
+  const url = new URL("/chat/completions", baseUrl || freeRouter.VORTEX_GATEWAY_DEFAULT_URL).toString();
+  if (!isAllowedVortexHost(url)) {
+    return { ok: false, error: "Host Vortex Gateway no permitido", retryable: false };
+  }
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+    "Cache-Control": "no-cache",
+    "X-Vortex-Model": model,
+    "X-Vortex-Tier": String(modelMeta ? modelMeta.tier : 1),
+  };
+  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+  const body = { model, messages, stream: true, temperature: 0.7, max_tokens: 4096 };
 
   let res;
   try {
@@ -1274,9 +1375,9 @@ ipcMain.handle("audio:transcribe", async (_, { audioBase64, mimeType }) => {
 });
 
 // ---------- IPC: Auto Free Router ----------
-ipcMain.handle("free:status", (_, { tierPreference = 1 } = {}) => {
+ipcMain.handle("free:status", async (_, { tierPreference = 1 } = {}) => {
   const cfg = readConfig();
-  const pool = freeRouter.buildPool(cfg);
+  const pool = await freeRouter.buildPoolAsync(cfg);
   const status = {
     ok: true,
     pool: pool.map((m) => ({
@@ -1292,7 +1393,7 @@ ipcMain.handle("free:status", (_, { tierPreference = 1 } = {}) => {
     sessionTokenLimit: 0,
     selected: null,
   };
-  const selection = freeRouter.selectFreeModel(cfg);
+  const selection = await freeRouter.selectFreeModelAsync(cfg);
   if (!selection.error) {
     status.selected = { model: selection.model.id, tier: selection.tier, reason: selection.reason };
   } else {
@@ -1314,11 +1415,68 @@ ipcMain.handle("free:refresh", async () => {
   }
 });
 
-ipcMain.handle("free:select", (_, { tierPreference = 1 } = {}) => {
+ipcMain.handle("free:select", async (_, { tierPreference = 1 } = {}) => {
   const cfg = readConfig();
-  const selection = freeRouter.selectFreeModel(cfg);
+  const selection = await freeRouter.selectFreeModelAsync(cfg);
   if (selection.error) return { ok: false, error: selection.error };
-  return { ok: true, model: { id: selection.model.id, name: selection.model.name, provider: selection.model.provider, tier: selection.tier, baseUrl: selection.model.baseUrl, apiKey: selection.model.apiKey } };
+  return { ok: true, model: { id: selection.model.id, name: selection.model.name, provider: selection.model.provider, tier: selection.tier, baseUrl: selection.model.baseUrl, apiKey: selection.model.apiKey || selection.model.partnerKey || "" } };
+});
+
+// ---------- IPC: Vortex Gateway (malla autónoma) ----------
+ipcMain.handle("vortex:connect", async (_, { serverUrl, partnerKey }) => {
+  try {
+    if (!serverUrl) return { ok: false, error: "URL del servidor requerida" };
+    const url = new URL(serverUrl);
+    if (!isAllowedVortexHost(url.toString())) {
+      return { ok: false, error: "Host no permitido. Usa http://127.0.0.1:9000, http://localhost:9000, https://*.vortexcore.space o https://*.trycloudflare.com" };
+    }
+    const cfg = readConfig();
+    cfg.vortexGateway = {
+      serverUrl: url.toString(),
+      partnerKeyEncrypted: encryptApiKey(partnerKey || ""),
+      connectedAt: Date.now(),
+    };
+    writeConfig(cfg);
+    return { ok: true, serverUrl: cfg.vortexGateway.serverUrl };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle("vortex:disconnect", (_) => {
+  try {
+    const cfg = readConfig();
+    cfg.vortexGateway = { serverUrl: "", partnerKeyEncrypted: "", connectedAt: 0 };
+    writeConfig(cfg);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle("vortex:status", (_) => {
+  const cfg = readConfig();
+  const vg = cfg.vortexGateway;
+  return {
+    ok: true,
+    connected: !!vg && !!vg.serverUrl && !!vg.partnerKeyEncrypted,
+    serverUrl: vg ? vg.serverUrl : null,
+    connectedAt: vg ? vg.connectedAt : 0,
+  };
+});
+
+ipcMain.handle("vortex:models", async (_) => {
+  const cfg = readConfig();
+  const vg = getVortexGatewayProfile(cfg);
+  if (!vg || !vg.partnerKey) {
+    return { ok: false, error: "Vortex Gateway no conectado" };
+  }
+  try {
+    const models = await freeRouter.fetchVortexGatewayModels(vg.serverUrl, vg.partnerKey);
+    return { ok: true, models };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
 });
 
 // ---------- IPC: Files (árbol, leer, escribir) ----------

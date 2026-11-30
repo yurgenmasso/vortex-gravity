@@ -90,6 +90,12 @@ contextBridge.exposeInMainWorld("ogApi", {
     refresh: () => ipcRenderer.invoke("free:refresh"),
     select: (opts) => ipcRenderer.invoke("free:select", opts),
   },
+  vortex: {
+    connect: (opts) => ipcRenderer.invoke("vortex:connect", opts),
+    disconnect: () => ipcRenderer.invoke("vortex:disconnect"),
+    status: () => ipcRenderer.invoke("vortex:status"),
+    models: () => ipcRenderer.invoke("vortex:models"),
+  },
   app: {
     version: () => ipcRenderer.invoke("app:version"),
   },

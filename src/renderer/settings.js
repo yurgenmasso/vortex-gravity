@@ -377,11 +377,66 @@ async function renderAbout() {
   return wrap;
 }
 
-function renderAccount() {
+async function renderAccount() {
   const wrap = document.createElement("div");
   const h = document.createElement("h3");
   h.textContent = "Cuenta / Vortex Core";
   wrap.appendChild(h);
+
+  // Vortex Gateway connection card
+  const vgCard = document.createElement("div");
+  vgCard.className = "settings-card";
+  const vgTitle = document.createElement("h4");
+  vgTitle.textContent = "Vortex Gateway (malla autónoma)";
+  vgCard.appendChild(vgTitle);
+
+  let vgStatus = null;
+  try {
+    vgStatus = await ogApi.vortex.status();
+  } catch (_) {}
+
+  const serverInput = document.createElement("input");
+  serverInput.type = "text";
+  serverInput.className = "settings-input";
+  serverInput.placeholder = "http://127.0.0.1:9000";
+  serverInput.value = (vgStatus && vgStatus.serverUrl) ? vgStatus.serverUrl : "http://127.0.0.1:9000";
+  serverInput.disabled = !!(vgStatus && vgStatus.connected);
+
+  const keyInput = document.createElement("input");
+  keyInput.type = "password";
+  keyInput.className = "settings-input";
+  keyInput.placeholder = "vk_<id>.<secret>";
+  keyInput.disabled = !!(vgStatus && vgStatus.connected);
+
+  const btns = document.createElement("div");
+  btns.className = "settings-provider-actions";
+  const connectBtn = document.createElement("button");
+  connectBtn.type = "button";
+  connectBtn.className = "btn btn-primary btn-sm";
+  connectBtn.textContent = (vgStatus && vgStatus.connected) ? "Conectado" : "Conectar a Vortex Core";
+  connectBtn.disabled = !!(vgStatus && vgStatus.connected);
+  const testBtn = document.createElement("button");
+  testBtn.type = "button";
+  testBtn.className = "btn btn-ghost btn-sm";
+  testBtn.textContent = "Probar conexión";
+  testBtn.disabled = !!(vgStatus && vgStatus.connected);
+  const disconnectBtn = document.createElement("button");
+  disconnectBtn.type = "button";
+  disconnectBtn.className = "btn btn-ghost btn-sm danger";
+  disconnectBtn.textContent = "Desconectar";
+  disconnectBtn.style.display = (vgStatus && vgStatus.connected) ? "inline-flex" : "none";
+  btns.appendChild(connectBtn);
+  btns.appendChild(testBtn);
+  btns.appendChild(disconnectBtn);
+  vgCard.appendChild(btns);
+
+  const statusDiv = document.createElement("div");
+  statusDiv.className = "settings-hint";
+  statusDiv.textContent = (vgStatus && vgStatus.connected) ? "Conectado a Vortex Core · $0.00" : "Desconectado — configura la URL y llave de socio";
+  vgCard.appendChild(statusDiv);
+
+  wrap.appendChild(vgCard);
+
   addRow(wrap, "Operador", (() => {
     const d = document.createElement("div");
     d.textContent = "Vortex Core (local)";
@@ -389,9 +444,70 @@ function renderAccount() {
   })(), "Perfil de operador local del workspace.");
   addRow(wrap, "Gateway", (() => {
     const d = document.createElement("div");
-    d.textContent = "Standby (sin login obligatorio)";
+    d.textContent = (vgStatus && vgStatus.connected) ? `Conectado: ${vgStatus.serverUrl || "—"}` : "Standby (sin login obligatorio)";
     return d;
   })(), "Enlace opcional preparado hacia vortex-gateway (solo https:// o loopback 127.0.0.1 / localhost).");
+
+  connectBtn.addEventListener("click", async () => {
+    const url = serverInput.value.trim();
+    const key = keyInput.value.trim();
+    try {
+      const res = await ogApi.vortex.connect({ serverUrl: url, partnerKey: key });
+      if (res.ok) {
+        statusDiv.textContent = "Conectado a Vortex Core · $0.00";
+        statusDiv.className = "settings-hint settings-status-ok";
+        connectBtn.disabled = true;
+        connectBtn.textContent = "Conectado";
+        serverInput.disabled = true;
+        keyInput.disabled = true;
+        testBtn.disabled = true;
+        disconnectBtn.style.display = "inline-flex";
+        keyInput.value = "";
+      } else {
+        statusDiv.textContent = "Error: " + escHtml(res.error);
+        statusDiv.className = "settings-hint settings-status-err";
+      }
+    } catch (e) {
+      statusDiv.textContent = "Error: " + escHtml(e.message);
+      statusDiv.className = "settings-hint settings-status-err";
+    }
+  });
+
+  testBtn.addEventListener("click", async () => {
+    const url = serverInput.value.trim();
+    const key = keyInput.value.trim();
+    try {
+      const res = await ogApi.vortex.connect({ serverUrl: url, partnerKey: key });
+      if (res.ok) {
+        statusDiv.textContent = "Conexión OK · $0.00";
+        statusDiv.className = "settings-hint settings-status-ok";
+      } else {
+        statusDiv.textContent = "Error de autenticación: " + escHtml(res.error);
+        statusDiv.className = "settings-hint settings-status-err";
+      }
+    } catch (e) {
+      statusDiv.textContent = "Error de autenticación: " + escHtml(e.message);
+      statusDiv.className = "settings-hint settings-status-err";
+    }
+  });
+
+  disconnectBtn.addEventListener("click", async () => {
+    try {
+      await ogApi.vortex.disconnect();
+      statusDiv.textContent = "Desconectado";
+      statusDiv.className = "settings-hint settings-status-muted";
+      connectBtn.disabled = false;
+      connectBtn.textContent = "Conectar a Vortex Core";
+      serverInput.disabled = false;
+      keyInput.disabled = false;
+      testBtn.disabled = false;
+      disconnectBtn.style.display = "none";
+    } catch (e) {
+      statusDiv.textContent = "Error: " + escHtml(e.message);
+      statusDiv.className = "settings-hint settings-status-err";
+    }
+  });
+
   return wrap;
 }
 
