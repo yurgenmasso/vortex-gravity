@@ -89,9 +89,15 @@ export function initChat(ogApi) {
 
   ;(async () => {
     let vorConnected = false;
+    let publicAvailable = false;
     try {
       const vres = await state.ogApi.vortex.status();
       vorConnected = !!vres && !!vres.connected;
+      publicAvailable = !!vres && !!vres.publicAvailable;
+    } catch (_) {}
+    let st = null;
+    try {
+      st = await state.ogApi.free.status({ tierPreference: 1 });
     } catch (_) {}
     try {
       const sel = await state.ogApi.free.select({ tierPreference: 1 });
@@ -108,18 +114,19 @@ export function initChat(ogApi) {
         state.autoFreeTier = "T1";
         state.autoFreeModelName = null;
         state.autoFreeProvider = null;
-        if (!vorConnected) {
-          showNoFreeProviderNotice();
-        }
       }
     } catch (_) {
       state.autoFree = null;
       state.autoFreeTier = "T1";
       state.autoFreeModelName = null;
       state.autoFreeProvider = null;
-      if (!vorConnected) {
-        showNoFreeProviderNotice();
-      }
+    }
+    const hasFreeProvider = !!(st && st.hasFreeProvider) || publicAvailable;
+    if (!hasFreeProvider) {
+      showNoFreeProviderNotice();
+    } else {
+      const prev = document.querySelector(".no-free-notice");
+      if (prev) prev.remove();
     }
     updateAutoFreeUI();
     updateStatusBar();

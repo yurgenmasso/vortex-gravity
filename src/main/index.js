@@ -1592,9 +1592,13 @@ ipcMain.handle("vortex:disconnect", (_) => {
 ipcMain.handle("vortex:status", (_) => {
   const cfg = readConfig();
   const vg = cfg.vortexGateway;
+  const publicAvailable = freeRouter.resolveVortexGateway
+    ? freeRouter.resolveVortexGateway(cfg) !== null
+    : false;
   return {
     ok: true,
     connected: !!vg && !!vg.serverUrl && !!vg.partnerKeyEncrypted,
+    publicAvailable,
     serverUrl: vg ? vg.serverUrl : null,
     connectedAt: vg ? vg.connectedAt : 0,
   };

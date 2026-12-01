@@ -1046,6 +1046,40 @@ describe("PASO 1: cascada de resolución Vortex Gateway (cero-config)", () => {
   });
 });
 
+// ── Pruebas v1.4.6: regresión falso aviso "no hay proveedor gratuito" ──
+describe("v1.4.6: free:select y chat.js alineados con Gateway público", () => {
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+
+  it("vortex:status expone publicAvailable para gateway público sin partnerKey", () => {
+    assert.ok(INDEX_JS.includes("publicAvailable"), "vortex:status debe incluir publicAvailable");
+    assert.ok(INDEX_JS.includes("connected: !!vg && !!vg.serverUrl && !!vg.partnerKeyEncrypted"), "connected debe seguir exigiendo partnerKey");
+  });
+
+  it("free:select usa selectFreeModelAsync (misma lógica que free:status y chat:stream)", () => {
+    assert.ok(INDEX_JS.includes("ipcMain.handle(\"free:select\""), "main debe registrar free:select");
+    assert.ok(INDEX_JS.includes("freeRouter.selectFreeModelAsync(cfg)"), "free:select debe usar selectFreeModelAsync");
+  });
+
+  it("chat.js consulta free.status y usa hasFreeProvider para controlar el aviso", () => {
+    assert.ok(CHAT_JS.includes("ogApi.free.status"), "chat.js debe consultar free.status");
+    assert.ok(CHAT_JS.includes("hasFreeProvider"), "chat.js debe usar hasFreeProvider");
+    assert.ok(CHAT_JS.includes("showNoFreeProviderNotice()"), "chat.js debe tener showNoFreeProviderNotice");
+  });
+
+  it("chat.js remueve aviso previo cuando hay proveedor gratuito", () => {
+    const start = CHAT_JS.indexOf("const hasFreeProvider");
+    const end = CHAT_JS.indexOf("updateAutoFreeUI();", start);
+    const block = CHAT_JS.slice(start, end);
+    assert.ok(block.includes("prev.remove()") || block.includes(".remove()"), "chat.js debe remover aviso previo si hasFreeProvider es true");
+  });
+
+  it("chat.js no condiciona el aviso solo a vorConnected", () => {
+    const selBlock = CHAT_JS.slice(CHAT_JS.indexOf("const sel = await state.ogApi.free.select"), CHAT_JS.indexOf("updateAutoFreeUI();", CHAT_JS.indexOf("const sel = await state.ogApi.free.select")));
+    assert.ok(!selBlock.includes("if (!vorConnected) { showNoFreeProviderNotice(); }"), "el aviso no debe dispararse solo por !vorConnected");
+  });
+});
+
 // ── Restaurar Date.now al final ──
 globalThis.Date.now = realNow;
 

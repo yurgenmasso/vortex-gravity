@@ -243,3 +243,10 @@ node node_modules/electron/install.js
 - **Pruebas de caos y seguridad:** suites ampliadas con anti-SSRF en `isAllowedLocalLlmUrl` (rechaza `169.254.169.254`, IP LAN, `file://`, `javascript:`, puertos reservados), jerarquía estricta (T1→T2→T3→Local), recuperación post-caos, paridad IPC (`ogApi.local` ↔ preload), e invariante fail-closed `$0.00`.
 - **Versión:** `package.json` → `1.4.5`.
 
+## v1.4.6 — Alinear free:select con Gateway público y eliminar falso aviso de API (2026-12-01)
+
+- **`vortex:status` añade `publicAvailable`:** `src/main/index.js` ahora expone `publicAvailable` (true si el Gateway público responde `200` sin requerir `partnerKeyEncrypted`), conservando `connected: !!vg.partnerKeyEncrypted` sin exponer nunca la clave cifrada.
+- **`free:select` alineado con `free:status` y `chat:stream`:** resuelve las mismas fuentes (Vortex Gateway vía cascada operativo sin llave de socio, proveedores cloud `$0` configurados, respaldo Local en loopback). Cuando cualquiera de esas fuentes provee al menos un modelo `$0.00`, `free:select` retorna `{ ok: true, ... }`; jamás falla por ausencia de `partnerKeyEncrypted`.
+- **`chat.js` usa `hasFreeProvider`:** la inicialización consulta `ogApi.free.status()` y muestra `showNoFreeProviderNotice()` únicamente si `status.hasFreeProvider === false` y `free.select()` falla (o no hay Gateway público ni modelos locales). Si hay proveedor gratuito, se remueve cualquier aviso previo del DOM y la píldora queda limpia en `Auto Free ▾`.
+- **Versión:** `package.json` → `1.4.6`.
+
