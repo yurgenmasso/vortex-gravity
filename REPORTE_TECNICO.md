@@ -257,3 +257,12 @@ node node_modules/electron/install.js
 - **Pruebas:** 11 nuevas pruebas (paridad de rutas Groq/OpenRouter/Gemini/Vortex Gateway, detección de construcción sin truncado, exposición de `ogApi.clipboard.writeText` y handler IPC, botón de copiar sin `innerHTML`). Suite completa: 266/266 PASS, 0 fallos.
 - **Versión:** `package.json` → `1.4.7`.
 
+## v1.4.8 — Motor de agente unificado + suite completa de 6 modos (2026-12-01)
+
+- **Registro inmutable de 6 modos:** `src/main/agent.js` define `AGENT_MODES` (`Object.freeze`) con `code`, `architect`, `plan`, `debug`, `orchestrator`, `ask`. Cada modo tiene `allowedTools`, `maxSteps` y `systemPrompt` específico. `getModeConfig` rechaza fail-closed modos no registrados. `isToolAllowed` y `executeTool` aplican enforcement en `src/main/` (no solo en prompt/UI): `ask` sin herramientas, `plan` solo lectura, `architect` lectura + `.md` (bloquea `.js`/`.py` y terminal), `debug` lectura/escritura/comandos sin `delete_file`, `code` todas, `orchestrator` solo lectura.
+- **Paso 0 `vortexGateway` en `chat:agent` y `chat:stream`:** ambos handlers resuelven el Gateway vía `resolveVortexGateway(cfg)` (incluye `http://127.0.0.1:9000` sin `partnerKeyEncrypted`) y despachan a `/gateway/ai/v1/chat/completions` con `"model": "auto_free"` y `max_tokens=2048` en modo invitado, antes de cualquier proveedor BYOK.
+- **Rotación 401/403:** `isRetryableError` en `src/main/freeRouter.js` incluye 401 y 403. `chat:agent` rota automáticamente ante 401/403/404/429/500/502/503 marcando cooldown y continuando hacia Local o el siguiente candidato BYOK, sin abortar con `Error del agente: HTTP 401`.
+- **UI:** menú de 6 modos en `src/renderer/chat.js` (Code, Architect, Plan, Debug, Orchestrator, Ask) con SVG 18x18, subtítulo vía `textContent`, check activo. `.popover-mode-subtitle` en `styles.css`.
+- **Pruebas:** 18 nuevas pruebas (registro inmutable, rechazo de modos, enforcement de herramientas por modo, vortexGateway primacy en agente, rotación 401/403, UI con 6 modos). Suite completa: 287/287 PASS, 0 fallos.
+- **Versión:** `package.json` → `1.4.8`.
+

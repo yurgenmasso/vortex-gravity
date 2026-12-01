@@ -625,7 +625,7 @@ function parseRetryAfter(headers) {
 }
 
 function isRetryableError(status, err) {
-  if (status === 429 || status === 503 || status === 402) return true;
+  if (status === 429 || status === 503 || status === 402 || status === 401 || status === 403) return true;
   if (err && (err.name === "AbortError" || /timeout|ETIMEDOUT|ECONNREFUSED/.test(String(err.message || "")))) return true;
   return false;
 }

@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
 const { URL } = require("node:url");
 
-const { TOOLS, MAX_ITERATIONS, executeTool, xmlFallbackSystemPrompt, resolveSafe } = require("./agent");
+const { TOOLS, MAX_ITERATIONS, AGENT_MODES, getModeConfig, isToolAllowed, systemPromptForMode, executeTool, resolveSafe } = require("./agent");
 const freeRouter = require("./freeRouter");
 const { isAllowedHost, isAllowedVortexHost, isAllowedLocalLlmUrl, getVortexGatewayProfile, buildLocalPoolAsync, selectLocalModelAsync } = freeRouter;
 
@@ -632,7 +632,24 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
 
   if (useFree) {
     let lastErr = null;
-    // Fase 1: Cloud (T1 -> T2 -> T3 + Vortex Gateway)
+    // Paso 0: Vortex Gateway siempre primero (prioridad absoluta en Auto Free)
+    const vg = await freeRouter.resolveVortexGateway(cfg);
+    if (vg) {
+      try {
+        const result = await attemptVortexStream(sender, id, "auto_free", vg.url, vg.partnerKey, messages, controller, { tier: 1, provider: "vortex_gateway" });
+        if (result.ok) return { ok: true };
+        lastErr = result.error;
+        if (result.retryable && result.retryAfterMs) {
+          freeRouter.markCoolDown(`vortex_gateway::auto_free`, result.retryAfterMs);
+        } else if (result.retryable) {
+          freeRouter.markCoolDown(`vortex_gateway::auto_free`);
+        }
+      } catch (e) {
+        lastErr = e.message;
+        freeRouter.markCoolDown(`vortex_gateway::auto_free`);
+      }
+    }
+    // Fase 1: Cloud (T1 -> T2 -> T3 + Vortex Gateway como respaldo si falló el Paso 0)
     for (let attempt = 0; attempt < freeRouter.MAX_RETRIES_PER_TURN; attempt++) {
       const sel = await freeRouter.selectFreeModelAsync(cfg);
       if (sel.error) break;
@@ -1013,7 +1030,7 @@ const agentSessions = new Map(); // id -> { messages, mode, workspace, iteration
 function parseToolCalls(text) {
   // OpenAI-style tool_calls in content (rare in streaming) - try JSON blocks first
   const calls = [];
-  const xmlRegex = /🔧\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*(\{[\s\S]*?\})\s*\}🔧/g;
+  const xmlRegex = /TOOL_CALL\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*(\{[\s\S]*?\})\s*\}TOOL_CALL/g;
   let m;
   while ((m = xmlRegex.exec(text)) !== null) {
     try {
@@ -1030,27 +1047,31 @@ function buildAgentMessages(systemPrompt, messages) {
   ];
 }
 
-async function callModelStream({ sender, id, model, baseUrl, apiKey, messages, signal, onChunk, onDone, onError }) {
-  const url = new URL((baseUrl || "http://localhost:11434/v1").replace(/\/+$/, '') + "/chat/completions").toString();
+async function callModelStream({ sender, id, model, baseUrl, apiKey, messages, signal, onChunk, endpointPath, maxTokens, gatewayMode }) {
+  const ep = endpointPath || "/chat/completions";
+  const url = new URL((baseUrl || "http://localhost:11434/v1").replace(/\/+$/, '') + ep).toString();
   const headers = {
     "Content-Type": "application/json",
     Accept: "text/event-stream",
     "Cache-Control": "no-cache",
   };
-  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-  const body = { model, messages, stream: true, temperature: 0.7, max_tokens: 4096 };
+  if (gatewayMode) {
+    headers["X-Vortex-Model"] = model;
+    if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+  } else if (apiKey) {
+    headers["Authorization"] = `Bearer ${apiKey}`;
+  }
+  const body = { model: gatewayMode && !apiKey ? "auto_free" : model, messages, stream: true, temperature: 0.7, max_tokens: maxTokens || 4096 };
 
   let res;
   try {
     res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal });
   } catch (e) {
-    onError(e.message);
-    return;
+    return { ok: false, error: e.message };
   }
   if (!res.ok) {
     const txt = await res.text();
-    onError(`HTTP ${res.status}: ${txt}`);
-    return;
+    return { ok: false, error: `HTTP ${res.status}: ${txt}`, status: res.status };
   }
 
   const reader = res.body.getReader();
@@ -1061,14 +1082,14 @@ async function callModelStream({ sender, id, model, baseUrl, apiKey, messages, s
 
   try {
     while (true) {
-      if (signal.aborted) { onDone(true); return; }
+      if (signal.aborted) { return { ok: true, content: fullContent, role: fullRole, aborted: true }; }
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split("\n");
       buffer = lines.pop() || "";
       for (const line of lines) {
-        if (signal.aborted) { onDone(true); return; }
+        if (signal.aborted) { return { ok: true, content: fullContent, role: fullRole, aborted: true }; }
         const trimmed = line.trim();
         if (!trimmed.startsWith("data:")) continue;
         const payload = trimmed.slice(5).trim();
@@ -1084,28 +1105,62 @@ async function callModelStream({ sender, id, model, baseUrl, apiKey, messages, s
         } catch (_) {}
       }
     }
-    onDone(false, fullContent, fullRole);
+    return { ok: true, content: fullContent, role: fullRole };
   } catch (e) {
-    onError(e.message);
+    return { ok: false, error: e.message };
   }
 }
 
-ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages, mode, workspace }) => {
+ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages, mode, workspace, useFree, tierPreference }) => {
   const sender = event.sender;
   const controller = new AbortController();
   streams.set(id, { controller, aborted: false });
 
   const cfg = readConfig();
+  const modeKey = typeof mode === "string" ? mode.toLowerCase() : "ask";
+  const modeConfig = getModeConfig(modeKey);
+  if (!modeConfig) {
+    sender.send("agent:error", id, `Modo "${mode}" no reconocido. Modos válidos: code, architect, plan, debug, orchestrator, ask.`);
+    streams.delete(id);
+    return { ok: false, error: "UNKNOWN_MODE" };
+  }
+
   const modelProfile = modelProfileId ? cfg.models.find((m) => m.id === modelProfileId) : null;
-  const baseUrl = modelProfile ? modelProfile.baseUrl : "";
-  const apiKey = modelProfile ? modelProfile.apiKey || "" : "";
+  let baseUrl = modelProfile ? modelProfile.baseUrl : "";
+  let apiKey = modelProfile ? modelProfile.apiKey || "" : "";
+  let resolvedModel = model;
+  let endpointPath = "/chat/completions";
+  let maxTokens = 4096;
+  let gatewayMode = false;
+
+  if (useFree) {
+    const vg = await freeRouter.resolveVortexGateway(cfg);
+    if (vg) {
+      resolvedModel = "auto_free";
+      baseUrl = vg.url;
+      apiKey = vg.partnerKey || "";
+      endpointPath = "/gateway/ai/v1/chat/completions";
+      maxTokens = vg.partnerKey ? 4096 : 2048;
+      gatewayMode = true;
+    } else {
+      const sel = await freeRouter.selectFreeModelAsync(cfg);
+      if (!sel.error) {
+        resolvedModel = sel.model.id;
+        baseUrl = sel.model.baseUrl;
+        apiKey = sel.model.apiKey || sel.model.partnerKey || "";
+      }
+    }
+  }
 
   const session = {
     messages: [...messages],
-    mode,
+    mode: modeKey,
     workspace: workspace || currentWorkspace,
     iteration: 0,
-    model, baseUrl, apiKey,
+    model: resolvedModel, baseUrl, apiKey,
+    endpointPath, maxTokens, gatewayMode,
+    useFree: !!useFree,
+    tierPreference: tierPreference || 1,
   };
   agentSessions.set(id, session);
 
@@ -1113,45 +1168,60 @@ ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages
     try {
       while (session.iteration < MAX_ITERATIONS) {
         session.iteration++;
-        const systemPrompt = mode === "Plan"
-          ? xmlFallbackSystemPrompt("Plan")
-          : mode === "Code"
-            ? xmlFallbackSystemPrompt("Code")
-            : xmlFallbackSystemPrompt("Ask");
-
+        const systemPrompt = systemPromptForMode(session.mode);
         const agentMessages = buildAgentMessages(systemPrompt, session.messages);
-        let collectedContent = "";
-        let collectedRole = "";
 
-        await new Promise((resolve) => {
-          callModelStream({
-            sender, id, model, baseUrl, apiKey, messages: agentMessages,
-            signal: controller.signal,
-            onChunk: (chunk) => {
-              if (chunk.content) sender.send("agent:chunk", id, chunk.content);
-              collectedContent += chunk.content || "";
-              if (chunk.role) collectedRole = chunk.role;
-            },
-            onDone: (aborted, content, role) => {
-              if (aborted) { resolve(); return; }
-              collectedContent = content || collectedContent;
-              collectedRole = role || collectedRole;
-              resolve();
-            },
-            onError: (err) => {
-              sender.send("agent:error", id, err);
-              resolve();
-            },
-          });
+        const result = await callModelStream({
+          sender, id,
+          model: session.model, baseUrl: session.baseUrl, apiKey: session.apiKey,
+          messages: agentMessages, signal: controller.signal,
+          onChunk: (chunk) => { if (chunk.content) sender.send("agent:chunk", id, chunk.content); },
+          endpointPath: session.endpointPath,
+          maxTokens: session.maxTokens,
+          gatewayMode: session.gatewayMode,
         });
+
+        if (result.aborted) break;
+        if (!result.ok) {
+          const status = result.status;
+          const retryable = status && [401, 403, 404, 429, 500, 502, 503].includes(status);
+          if (retryable && session.useFree) {
+            freeRouter.markCoolDown(session.model);
+            const localPool = await freeRouter.buildLocalPoolAsync(cfg);
+            const localSel = freeRouter.selectLocalModelAsync(localPool);
+            if (!localSel.error) {
+              session.model = localSel.model.modelId || localSel.model.id;
+              session.baseUrl = localSel.model.baseUrl;
+              session.apiKey = localSel.model.apiKey || "";
+              session.endpointPath = "/chat/completions";
+              session.maxTokens = 4096;
+              session.gatewayMode = false;
+            } else {
+              const sel = await freeRouter.selectFreeModelAsync(cfg);
+              if (!sel.error) {
+                session.model = sel.model.id;
+                session.baseUrl = sel.model.baseUrl;
+                session.apiKey = sel.model.apiKey || sel.model.partnerKey || "";
+                session.endpointPath = sel.model.provider === "vortex_gateway" ? "/gateway/ai/v1/chat/completions" : "/chat/completions";
+                session.maxTokens = sel.model.provider === "vortex_gateway" ? 2048 : 4096;
+                session.gatewayMode = sel.model.provider === "vortex_gateway";
+              } else {
+                sender.send("agent:error", id, result.error);
+                break;
+              }
+            }
+            continue;
+          }
+          sender.send("agent:error", id, result.error);
+          break;
+        }
 
         if (controller.signal.aborted) break;
 
-        const toolCalls = parseToolCalls(collectedContent);
+        const toolCalls = parseToolCalls(result.content);
         if (toolCalls.length === 0) {
-          // No tools: final answer
-          if (collectedContent.trim()) {
-            session.messages.push({ role: collectedRole || "assistant", content: collectedContent });
+          if (result.content.trim()) {
+            session.messages.push({ role: result.role || "assistant", content: result.content });
           }
           sender.send("agent:end", id, false);
           agentSessions.delete(id);
@@ -1159,22 +1229,17 @@ ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages
           return;
         }
 
-        // Tool calls found
-        if (mode === "Plan") {
-          // Present plan for approval
-          sender.send("agent:plan", id, collectedContent);
+        if (session.mode === "plan") {
+          sender.send("agent:plan", id, result.content);
           agentSessions.delete(id);
           streams.delete(id);
           return;
         }
 
-        // Code mode: execute tools
         for (const call of toolCalls) {
           if (controller.signal.aborted) break;
           sender.send("agent:tool_call", id, call.name, call.arguments);
 
-          // Manual confirmation
-          const cfg = readConfig();
           const approvalMode = (cfg.settings && cfg.settings.approvalMode === "manual") ? "manual" : "auto";
           const isManual = approvalMode === "manual";
           if (isManual) {
@@ -1192,10 +1257,10 @@ ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages
             }
           }
 
-          const result = executeTool(call.name, call.arguments, session.workspace);
-          sender.send("agent:tool_result", id, call.name, result);
-          session.messages.push({ role: "assistant", content: `🔧{"name":"${call.name}","arguments":${JSON.stringify(call.arguments)}}🔧` });
-          session.messages.push({ role: "tool", content: JSON.stringify(result), name: call.name });
+          const toolResult = executeTool(call.name, call.arguments, session.workspace, session.mode);
+          sender.send("agent:tool_result", id, call.name, toolResult);
+          session.messages.push({ role: "assistant", content: `TOOL_CALL{"name":"${call.name}","arguments":${JSON.stringify(call.arguments)}}TOOL_CALL` });
+          session.messages.push({ role: "tool", content: JSON.stringify(toolResult), name: call.name });
         }
       }
 
@@ -1252,30 +1317,27 @@ ipcMain.handle("chat:agent:approve", async (event, { id, plan }) => {
     try {
       while (s.iteration < MAX_ITERATIONS) {
         s.iteration++;
-        const systemPrompt = xmlFallbackSystemPrompt("Code");
+        const systemPrompt = systemPromptForMode("code");
         const agentMessages = buildAgentMessages(systemPrompt, s.messages);
-        let collectedContent = "";
-        let collectedRole = "";
 
-        await new Promise((resolve) => {
-          callModelStream({
-            sender, id, model: s.model, baseUrl: s.baseUrl, apiKey: s.apiKey, messages: agentMessages,
-            signal: controller.signal,
-            onChunk: (chunk) => {
-              if (chunk.content) sender.send("agent:chunk", id, chunk.content);
-              collectedContent += chunk.content || "";
-              if (chunk.role) collectedRole = chunk.role;
-            },
-            onDone: (aborted) => { if (!aborted) resolve(); },
-            onError: (err) => { sender.send("agent:error", id, err); resolve(); },
-          });
+        const result = await callModelStream({
+          sender, id,
+          model: s.model, baseUrl: s.baseUrl, apiKey: s.apiKey,
+          messages: agentMessages, signal: controller.signal,
+          onChunk: (chunk) => { if (chunk.content) sender.send("agent:chunk", id, chunk.content); },
         });
 
+        if (result.aborted) break;
+        if (!result.ok) {
+          sender.send("agent:error", id, result.error);
+          break;
+        }
+
         if (controller.signal.aborted) break;
-        const toolCalls = parseToolCalls(collectedContent);
+        const toolCalls = parseToolCalls(result.content);
         if (toolCalls.length === 0) {
-          if (collectedContent.trim()) {
-            s.messages.push({ role: collectedRole || "assistant", content: collectedContent });
+          if (result.content.trim()) {
+            s.messages.push({ role: result.role || "assistant", content: result.content });
           }
           sender.send("agent:end", id, false);
           agentSessions.delete(id);
@@ -1286,10 +1348,10 @@ ipcMain.handle("chat:agent:approve", async (event, { id, plan }) => {
         for (const call of toolCalls) {
           if (controller.signal.aborted) break;
           sender.send("agent:tool_call", id, call.name, call.arguments);
-          const result = executeTool(call.name, call.arguments, s.workspace);
-          sender.send("agent:tool_result", id, call.name, result);
-          s.messages.push({ role: "assistant", content: `🔧{"name":"${call.name}","arguments":${JSON.stringify(call.arguments)}}🔧` });
-          s.messages.push({ role: "tool", content: JSON.stringify(result), name: call.name });
+          const toolResult = executeTool(call.name, call.arguments, s.workspace, "code");
+          sender.send("agent:tool_result", id, call.name, toolResult);
+          s.messages.push({ role: "assistant", content: `TOOL_CALL{"name":"${call.name}","arguments":${JSON.stringify(call.arguments)}}TOOL_CALL` });
+          s.messages.push({ role: "tool", content: JSON.stringify(toolResult), name: call.name });
         }
       }
       sender.send("agent:end", id, false);

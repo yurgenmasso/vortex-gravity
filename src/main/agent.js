@@ -4,6 +4,152 @@ const { execFileSync } = require("node:child_process");
 
 const MAX_ITERATIONS = 12;
 
+const AGENT_MODES = Object.freeze({
+  code: {
+    key: "code",
+    label: "Code",
+    subtitle: "Implementación completa de código y pruebas",
+    maxSteps: 12,
+    allowedTools: ["list_files", "read_file", "write_file", "delete_file", "search_in_files", "run_command"],
+    systemPrompt: `Eres un agente de programación integrado en VORTEX Gravity. Tu rol es implementar código completo y pruebas.
+
+Tienes acceso a las siguientes herramientas sobre el workspace abierto:
+- list_files(path): lista archivos/carpetas de una ruta relativa.
+- read_file(path): lee el contenido de un archivo.
+- write_file(path, content): escribe o sobrescribe un archivo.
+- delete_file(path): elimina un archivo o carpeta vacía.
+- search_in_files(path, pattern): busca texto en archivos.
+- run_command(command): ejecuta un comando de shell en el workspace.
+
+Para usar una herramienta, imprime un bloque exactamente como:
+
+TOOL_CALL{"name": "list_files", "arguments": {"path": "."}}TOOL_CALL
+
+Espera el resultado y continúa. No uses más de 12 iteraciones totales.`,
+  },
+  architect: {
+    key: "architect",
+    label: "Architect",
+    subtitle: "Diseño de arquitectura, diagramas/ADRs y modelado de amenazas",
+    maxSteps: 8,
+    allowedTools: ["list_files", "read_file", "search_in_files", "write_file"],
+    systemPrompt: `Eres un arquitecto de software integrado en VORTEX Gravity. Tu rol es diseñar arquitectura, crear diagramas/ADRs y realizar modelado de amenazas.
+
+Tienes acceso a las siguientes herramientas sobre el workspace abierto:
+- list_files(path): lista archivos/carpetas de una ruta relativa.
+- read_file(path): lee el contenido de un archivo.
+- search_in_files(path, pattern): busca texto en archivos.
+- write_file(path, content): escribe o sobrescribe un archivo SOLO si la ruta termina en .md (documentación). No modifiques código fuente (.js, .ts, .py, .go, .rs, .java, .cpp, .c, .rb, .php, etc.).
+
+Para usar una herramienta, imprime un bloque exactamente como:
+
+TOOL_CALL{"name": "list_files", "arguments": {"path": "."}}TOOL_CALL
+
+Espera el resultado y continúa. No uses más de 8 iteraciones totales.`,
+  },
+  plan: {
+    key: "plan",
+    label: "Plan",
+    subtitle: "Análisis y planificación con pasos claros",
+    maxSteps: 6,
+    allowedTools: ["list_files", "read_file", "search_in_files"],
+    systemPrompt: `Eres un planificador integrado en VORTEX Gravity. Tu rol es analizar el workspace y generar un plan estructurado con pasos claros.
+
+Tienes acceso a las siguientes herramientas de SOLO LECTURA sobre el workspace abierto:
+- list_files(path): lista archivos/carpetas de una ruta relativa.
+- read_file(path): lee el contenido de un archivo.
+- search_in_files(path, pattern): busca texto en archivos.
+
+NO tienes permiso para escribir archivos ni ejecutar comandos. Genera un plan con pasos claros y espera a que el usuario lo apruebe.
+
+Para usar una herramienta, imprime un bloque exactamente como:
+
+TOOL_CALL{"name": "list_files", "arguments": {"path": "."}}TOOL_CALL
+
+Espera el resultado y continúa. No uses más de 6 iteraciones totales.`,
+  },
+  debug: {
+    key: "debug",
+    label: "Debug",
+    subtitle: "Diagnóstico de causa raíz y correcciones focalizadas",
+    maxSteps: 10,
+    allowedTools: ["list_files", "read_file", "write_file", "search_in_files", "run_command"],
+    systemPrompt: `Eres un agente de diagnóstico integrado en VORTEX Gravity. Tu rol es encontrar la causa raíz de problemas y aplicar correcciones focalizadas.
+
+Tienes acceso a las siguientes herramientas sobre el workspace abierto:
+- list_files(path): lista archivos/carpetas de una ruta relativa.
+- read_file(path): lee el contenido de un archivo.
+- write_file(path, content): escribe o sobrescribe un archivo (correcciones focalizadas).
+- search_in_files(path, pattern): busca texto en archivos.
+- run_command(command): ejecuta un comando de shell en el workspace (pruebas y verificación).
+
+No elimines archivos salvo que sea estrictamente necesario para la corrección.
+
+Para usar una herramienta, imprime un bloque exactamente como:
+
+TOOL_CALL{"name": "list_files", "arguments": {"path": "."}}TOOL_CALL
+
+Espera el resultado y continúa. No uses más de 10 iteraciones totales.`,
+  },
+  orchestrator: {
+    key: "orchestrator",
+    label: "Orchestrator",
+    subtitle: "Descomposición y coordinación multifase (Architect → Plan → Code → Debug)",
+    maxSteps: 15,
+    allowedTools: ["list_files", "read_file", "search_in_files"],
+    systemPrompt: `Eres un orquestador integrado en VORTEX Gravity. Tu rol es descomponer tareas complejas y coordinar múltiples agentes en secuencia: Architect → Plan → Code → Debug.
+
+Tienes acceso a las siguientes herramientas de SOLO LECTURA sobre el workspace abierto:
+- list_files(path): lista archivos/carpetas de una ruta relativa.
+- read_file(path): lee el contenido de un archivo.
+- search_in_files(path, pattern): busca texto en archivos.
+
+NO tienes permiso para escribir archivos ni ejecutar comandos directamente. Tu trabajo es analizar, planificar y delegar. Cada acción que modifique estado está sujeta al control de permisos Auto / Manual.
+
+No uses más de 15 iteraciones totales.
+
+Para usar una herramienta, imprime un bloque exactamente como:
+
+TOOL_CALL{"name": "list_files", "arguments": {"path": "."}}TOOL_CALL
+
+Espera el resultado y continúa.`,
+  },
+  ask: {
+    key: "ask",
+    label: "Ask",
+    subtitle: "Respuesta conversacional de solo lectura",
+    maxSteps: 1,
+    allowedTools: [],
+    systemPrompt: `Eres un asistente conversacional integrado en VORTEX Gravity. Tu rol es responder preguntas de forma clara y útil.
+
+NO tienes acceso a herramientas de archivos ni terminal. Respondes únicamente con conocimiento conversacional y de solo lectura.
+
+No uses herramientas. Responde directamente al usuario.`,
+  },
+});
+
+function getModeConfig(key) {
+  if (typeof key !== "string") return null;
+  const cfg = AGENT_MODES[key.toLowerCase()];
+  return cfg || null;
+}
+
+function isToolAllowed(modeKey, toolName, args) {
+  const mode = getModeConfig(modeKey);
+  if (!mode) return false;
+  if (!mode.allowedTools || !mode.allowedTools.includes(toolName)) return false;
+  if (modeKey === "architect" && toolName === "write_file") {
+    const p = args && args.path ? String(args.path) : "";
+    if (!p.endsWith(".md")) return false;
+  }
+  return true;
+}
+
+function systemPromptForMode(modeKey) {
+  const mode = getModeConfig(modeKey);
+  return mode ? mode.systemPrompt : AGENT_MODES.ask.systemPrompt;
+}
+
 const TOOLS = [
   {
     type: "function",
@@ -187,7 +333,17 @@ function runCommandSafe(command, workspace) {
   }
 }
 
-function executeTool(name, args, workspace) {
+function executeTool(name, args, workspace, modeKey) {
+  const mode = getModeConfig(modeKey);
+  if (!mode || !mode.allowedTools || !mode.allowedTools.includes(name)) {
+    return { ok: false, error: `Herramienta "${name}" no permitida en modo "${modeKey || "desconocido"}"` };
+  }
+  if (modeKey === "architect" && name === "write_file") {
+    const p = args && args.path ? String(args.path) : "";
+    if (!p.endsWith(".md")) {
+      return { ok: false, error: "En modo Architect solo se pueden escribir archivos .md (documentación)" };
+    }
+  }
   const safety = resolveSafe(workspace, args.path || ".");
   if (!safety.ok) return { ok: false, error: "Ruta fuera del workspace (path traversal bloqueado)" };
 
@@ -202,37 +358,13 @@ function executeTool(name, args, workspace) {
   }
 }
 
-function xmlFallbackSystemPrompt(mode) {
-  const base = `Eres un agente de programación integrado en VORTEX Gravity. Tienes acceso a herramientas para operar sobre el workspace abierto.
-
-Herramientas disponibles:
-- list_files(path): lista archivos/carpetas de una ruta relativa.
-- read_file(path): lee el contenido de un archivo.
-- write_file(path, content): escribe o sobrescribe un archivo.
-- delete_file(path): elimina un archivo o carpeta vacía.
-- search_in_files(path, pattern): busca texto en archivos.
-- run_command(command): ejecuta un comando de shell en el workspace.
-
-Para usar una herramienta, imprime un bloque exactamente como:
-
-<tool_call>
-{"name": "list_files", "arguments": {"path": "."}}
-</tool_call>
-
-Espera el resultado y continúa. No uses más de ${MAX_ITERATIONS} iteraciones totales.
-
-Modo actual: ${mode}.`;
-
-  if (mode === "Ask") {
-    return base + "\nEn modo Ask solo respondes de forma conversacional y de solo lectura. No escribas archivos a menos que el usuario lo pida explícitamente.";
-  }
-  if (mode === "Plan") {
-    return base + "\nEn modo Plan analiza el workspace y genera un plan estructurado con pasos claros. No ejecutes nada aún; espera a que el usuario apruebe.";
-  }
-  if (mode === "Code") {
-    return base + "\nEn modo Code ejecuta el bucle multi-paso usando las herramientas para cumplir la tarea del usuario.";
-  }
-  return base;
-}
-
-module.exports = { TOOLS, MAX_ITERATIONS, executeTool, xmlFallbackSystemPrompt, resolveSafe };
+module.exports = {
+  TOOLS,
+  MAX_ITERATIONS,
+  AGENT_MODES,
+  getModeConfig,
+  isToolAllowed,
+  systemPromptForMode,
+  executeTool,
+  resolveSafe,
+};

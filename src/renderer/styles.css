@@ -602,6 +602,15 @@ input, textarea {
   width: 24px; display: grid; place-items: center; color: #4F3CC9; flex-shrink: 0;
 }
 .popover-mode-icon svg { width: 18px; height: 18px; }
+.popover-mode-subtitle {
+  display: block;
+  font-size: 11px;
+  color: #6B7280;
+  font-weight: 400;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.popover-mode-item.active .popover-mode-subtitle { color: #4F3CC9; opacity: 0.8; }
 .popover-mode-check { color: #22C55E; font-weight: 700; margin-left: auto; }
 
 /* ---------- Popover de modelos (2 columnas, abre hacia arriba) ---------- */

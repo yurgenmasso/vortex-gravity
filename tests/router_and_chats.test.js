@@ -33,6 +33,8 @@ function forceCoolDownExpired(modelId) {
 // ── Import dinámico del router (CommonJS → ESM default) ──
 const fr = await import("../src/main/freeRouter.js");
 const freeRouter = fr.default || fr;
+const ag = await import("../src/main/agent.js");
+const agentModule = ag.default || ag;
 const {
   classifyTier,
   isFreeModel,
@@ -255,6 +257,12 @@ describe("freeRouter: límite de reintentos y errores retryables", () => {
   });
   it("identifica 402 como retryable", () => {
     assert.strictEqual(isRetryableError(402), true);
+  });
+  it("identifica 401 como retryable (rotación ante llave vencida)", () => {
+    assert.strictEqual(isRetryableError(401), true);
+  });
+  it("identifica 403 como retryable (rotación ante llave inválida)", () => {
+    assert.strictEqual(isRetryableError(403), true);
   });
   it("no identifica 200 como retryable", () => {
     assert.strictEqual(isRetryableError(200), false);
@@ -983,6 +991,30 @@ describe("PASO B1: selectFreeModelAsync prioriza Vortex Gateway", () => {
     assert.strictEqual(sel.reason, "tier-1");
   });
 
+  it("selectFreeModelAsync selecciona Vortex Gateway aunque haya llave Groq configurada", async () => {
+    resetRouterState();
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("/gateway/ai/v1/models")) return { ok: true, json: async () => ({ models: [{ id: "vortex-model-1", name: "Vortex Model 1" }] }) };
+      if (u.includes("/models")) return { ok: true, json: async () => ({ data: [{ id: "llama-3.1-8b-instruct", pricing: { prompt: "0", completion: "0" } }] }) };
+      return { ok: false, status: 503, json: async () => ({}) };
+    };
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [
+        { id: "groq-provider", name: "Groq", provider: "groq", baseUrl: "https://api.groq.com/openai/v1", apiKey: "gsk_invalid_key", models: [], activeModel: "llama-3.1-8b-instruct" },
+      ],
+      sessions: [],
+      workspaces: [],
+      vortexGateway: { serverUrl: "http://127.0.0.1:9000", partnerKey: "", connectedAt: Date.now() },
+    };
+    const sel = await freeRouter.selectFreeModelAsync(cfg);
+    assert.strictEqual(sel.error, undefined);
+    assert.strictEqual(sel.model.provider, "vortex_gateway");
+    assert.strictEqual(sel.reason, "vortex_gateway");
+  });
+
   it("selectFreeModelAsync retorna NO_FREE_PROVIDER_CONFIGURED sin fuentes", async () => {
     resetRouterState();
     globalThis.fetch = async () => { throw new Error("no network"); };
@@ -1578,5 +1610,142 @@ describe("v1.4.7: copy de mensajes (portapapeles)", () => {
     assert.ok(CHAT_JS.includes("msg-copy"), "chat.js debe crear botón msg-copy");
     assert.ok(CHAT_JS.includes("clipboard.writeText"), "chat.js debe usar ogApi.clipboard.writeText");
     assert.ok(CHAT_JS.includes("textContent"), "el botón de copiar debe usar textContent");
+  });
+});
+
+describe("v1.4.8: registro inmutable de 6 modos agénticos", () => {
+  const { AGENT_MODES, getModeConfig } = agentModule;
+
+  it("AGENT_MODES contiene exactamente 6 modos", () => {
+    const keys = Object.keys(AGENT_MODES);
+    assert.strictEqual(keys.length, 6);
+    assert.ok(keys.includes("code"));
+    assert.ok(keys.includes("architect"));
+    assert.ok(keys.includes("plan"));
+    assert.ok(keys.includes("debug"));
+    assert.ok(keys.includes("orchestrator"));
+    assert.ok(keys.includes("ask"));
+  });
+
+  it("AGENT_MODES es inmutable (Object.freeze)", () => {
+    assert.ok(Object.isFrozen(AGENT_MODES));
+  });
+
+  it("getModeConfig retorna null para modos no registrados", () => {
+    assert.strictEqual(getModeConfig("hacker"), null);
+    assert.strictEqual(getModeConfig(""), null);
+    assert.strictEqual(getModeConfig(null), null);
+    assert.strictEqual(getModeConfig(42), null);
+  });
+
+  it("getModeConfig retorna config válida para cada modo", () => {
+    for (const key of ["code", "architect", "plan", "debug", "orchestrator", "ask"]) {
+      const cfg = getModeConfig(key);
+      assert.ok(cfg !== null, `modo ${key} debe retornar config`);
+      assert.strictEqual(cfg.key, key);
+      assert.ok(Array.isArray(cfg.allowedTools));
+      assert.ok(typeof cfg.systemPrompt === "string" && cfg.systemPrompt.length > 0);
+    }
+  });
+});
+
+describe("v1.4.8: enforcement de herramientas por modo", () => {
+  const { executeTool, isToolAllowed } = agentModule;
+  const WS = path.join(ROOT, "tests");
+
+  it("ask: no expone herramientas", () => {
+    assert.strictEqual(isToolAllowed("ask", "read_file", {}), false);
+    assert.strictEqual(isToolAllowed("ask", "list_files", {}), false);
+    assert.strictEqual(isToolAllowed("ask", "write_file", { path: "a.md" }), false);
+  });
+
+  it("plan: bloquea escritura y terminal", () => {
+    assert.strictEqual(isToolAllowed("plan", "write_file", { path: "a.md" }), false);
+    assert.strictEqual(isToolAllowed("plan", "delete_file", { path: "a.md" }), false);
+    assert.strictEqual(isToolAllowed("plan", "run_command", { command: "ls" }), false);
+    assert.strictEqual(isToolAllowed("plan", "read_file", { path: "a.md" }), true);
+    assert.strictEqual(isToolAllowed("plan", "list_files", { path: "." }), true);
+    assert.strictEqual(isToolAllowed("plan", "search_in_files", { path: ".", pattern: "x" }), true);
+  });
+
+  it("architect: permite lectura y .md, bloquea .js/.py y terminal", () => {
+    assert.strictEqual(isToolAllowed("architect", "read_file", { path: "a.js" }), true);
+    assert.strictEqual(isToolAllowed("architect", "write_file", { path: "README.md" }), true);
+    assert.strictEqual(isToolAllowed("architect", "write_file", { path: "app.js" }), false);
+    assert.strictEqual(isToolAllowed("architect", "write_file", { path: "main.py" }), false);
+    assert.strictEqual(isToolAllowed("architect", "run_command", { command: "node x" }), false);
+    assert.strictEqual(isToolAllowed("architect", "delete_file", { path: "x.md" }), false);
+  });
+
+  it("code: permite todas las herramientas", () => {
+    assert.strictEqual(isToolAllowed("code", "write_file", { path: "a.js" }), true);
+    assert.strictEqual(isToolAllowed("code", "delete_file", { path: "a.js" }), true);
+    assert.strictEqual(isToolAllowed("code", "run_command", { command: "npm test" }), true);
+  });
+
+  it("debug: permite lectura, escritura y comandos, sin delete_file", () => {
+    assert.strictEqual(isToolAllowed("debug", "read_file", { path: "a.js" }), true);
+    assert.strictEqual(isToolAllowed("debug", "write_file", { path: "a.js" }), true);
+    assert.strictEqual(isToolAllowed("debug", "run_command", { command: "npm test" }), true);
+    assert.strictEqual(isToolAllowed("debug", "delete_file", { path: "a.js" }), false);
+  });
+
+  it("orchestrator: solo lectura", () => {
+    assert.strictEqual(isToolAllowed("orchestrator", "write_file", { path: "a.md" }), false);
+    assert.strictEqual(isToolAllowed("orchestrator", "run_command", { command: "ls" }), false);
+    assert.strictEqual(isToolAllowed("orchestrator", "read_file", { path: "a.md" }), true);
+  });
+
+  it("executeTool rechaza herramientas no permitidas", () => {
+    const result = executeTool("run_command", { command: "ls" }, WS, "plan");
+    assert.strictEqual(result.ok, false);
+  });
+
+  it("executeTool rechaza write_file en architect si no es .md", () => {
+    const result = executeTool("write_file", { path: "test.js", content: "x" }, WS, "architect");
+    assert.strictEqual(result.ok, false);
+  });
+});
+
+describe("v1.4.8: motor de agente Auto Free (vortexGateway primero + rotación 401/403)", () => {
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+  const AGENT_JS = readFileSync(path.join(ROOT, "src", "main", "agent.js"), "utf8");
+
+  it("chat:agent usa resolveVortexGateway como Paso 0", () => {
+    assert.ok(INDEX_JS.includes("resolveVortexGateway(cfg)"), "chat:agent debe resolver Vortex Gateway primero");
+    assert.ok(INDEX_JS.includes("gateway/ai/v1/chat/completions"), "chat:agent debe usar endpoint del Gateway");
+    assert.ok(INDEX_JS.includes("auto_free"), "chat:agent debe usar model auto_free en modo público");
+    assert.ok(INDEX_JS.includes("maxTokens = vg.partnerKey ? 4096 : 2048"), "chat:agent debe limitar max_tokens a 2048 sin partnerKey");
+  });
+
+  it("chat:agent rota ante 401/403 sin abortar", () => {
+    assert.ok(INDEX_JS.includes("[401, 403, 404, 429, 500, 502, 503]"), "chat:agent debe incluir 401/403 en lista de rotación");
+    assert.ok(INDEX_JS.includes("markCoolDown(session.model)"), "chat:agent debe marcar cooldown en error reintentable");
+    assert.ok(INDEX_JS.includes("buildLocalPoolAsync"), "chat:agent debe recurrir a Local como último recurso");
+  });
+
+  it("chat:agent rechaza modos no registrados (fail-closed)", () => {
+    assert.ok(INDEX_JS.includes("getModeConfig(modeKey)"), "chat:agent debe validar modo vía getModeConfig");
+    assert.ok(INDEX_JS.includes("UNKNOWN_MODE"), "chat:agent debe rechazar modos desconocidos");
+  });
+
+  it("agent.js exporta AGENT_MODES con los 6 modos oficiales", () => {
+    assert.ok(AGENT_JS.includes("AGENT_MODES"), "agent.js debe exportar AGENT_MODES");
+    assert.ok(AGENT_JS.includes("Object.freeze"), "AGENT_MODES debe usar Object.freeze");
+    assert.ok(AGENT_JS.includes("systemPromptForMode"), "agent.js debe exportar systemPromptForMode");
+  });
+
+  it("chat:agent usa systemPromptForMode en lugar de xmlFallbackSystemPrompt", () => {
+    assert.ok(!INDEX_JS.includes("xmlFallbackSystemPrompt"), "chat:agent no debe usar xmlFallbackSystemPrompt");
+    assert.ok(INDEX_JS.includes("systemPromptForMode(session.mode)"), "chat:agent debe usar systemPromptForMode");
+  });
+
+  it("chat.js menú de modos incluye Architect y Orchestrator", () => {
+    const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+    assert.ok(CHAT_JS.includes('"Architect"'), "chat.js debe incluir modo Architect");
+    assert.ok(CHAT_JS.includes('"Orchestrator"'), "chat.js debe incluir modo Orchestrator");
+    assert.ok(CHAT_JS.includes("subtitle"), "chat.js debe incluir subtítulo en modos");
+    const modes = CHAT_JS.match(/key:\s*"(Code|Architect|Plan|Debug|Orchestrator|Ask)"/g) || [];
+    assert.strictEqual(modes.length, 6, "debe haber exactamente 6 modos en el menú");
   });
 });
