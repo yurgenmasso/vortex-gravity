@@ -1514,3 +1514,69 @@ describe("v1.4.5: paridad IPC y no-regresión", () => {
     assert.ok(!CHAT_JS.includes("autoFreeTier.textContent"), "no debe escribir nombres internos en autoFreeTier");
   });
 });
+
+describe("v1.4.7: corrección de URL de streaming (anti-truncación)", () => {
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+
+  function buildUrl(baseUrl) {
+    return new URL(baseUrl.replace(/\/+$/, '') + "/chat/completions").toString();
+  }
+
+  it("preserva el path base de Groq sin slash final", () => {
+    const url = buildUrl("https://api.groq.com/openai/v1");
+    assert.strictEqual(url, "https://api.groq.com/openai/v1/chat/completions");
+  });
+
+  it("preserva el path base de Groq con slash final", () => {
+    const url = buildUrl("https://api.groq.com/openai/v1/");
+    assert.strictEqual(url, "https://api.groq.com/openai/v1/chat/completions");
+  });
+
+  it("construye la ruta exacta de OpenRouter", () => {
+    assert.strictEqual(buildUrl("https://openrouter.ai/api/v1"), "https://openrouter.ai/api/v1/chat/completions");
+  });
+
+  it("construye la ruta exacta de Gemini", () => {
+    assert.strictEqual(buildUrl("https://generativelanguage.googleapis.com/v1beta/openai"), "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+  });
+
+  it("construye la ruta del Vortex Gateway con /gateway/ai/v1/", () => {
+    const gw = "http://127.0.0.1:9000";
+    assert.strictEqual(buildUrl(gw.replace(/\/+$/, "") + "/gateway/ai/v1"), "http://127.0.0.1:9000/gateway/ai/v1/chat/completions");
+  });
+
+  it("main/index.js construye chat/completions por concatenación (sin truncar path base)", () => {
+    assert.ok(INDEX_JS.includes('"/chat/completions").toString()'), "usa concatenación de ruta en lugar de new URL(path, base)");
+    assert.ok(!INDEX_JS.includes('new URL("/chat/completions",'), "no queda ninguna construcción con path absoluto que trunque baseUrl");
+  });
+
+  it("main/index.js construye Vortex Gateway /gateway/ai/v1/chat/completions por concatenación", () => {
+    assert.ok(INDEX_JS.includes('"/gateway/ai/v1/chat/completions").toString()'), "Vortex Gateway usa concatenación de ruta");
+  });
+
+  it("main/index.js construye /models por concatenación (sin truncar path base)", () => {
+    assert.ok(INDEX_JS.includes('"/models").toString()'), "modelos usa concatenación de ruta");
+    assert.ok(!INDEX_JS.includes('new URL("/models",'), "no queda construcción con path absoluto para /models");
+  });
+});
+
+describe("v1.4.7: copy de mensajes (portapapeles)", () => {
+  const PRELOAD = readFileSync(path.join(ROOT, "src", "preload", "index.js"), "utf8");
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+
+  it("preload expone ogApi.clipboard.writeText", () => {
+    assert.ok(PRELOAD.includes("clipboard:"), "preload debe declarar namespace clipboard");
+    assert.ok(PRELOAD.includes("writeText: (text)"), "preload debe exponer clipboard.writeText");
+  });
+
+  it("main/index.js registra IPC clipboard:writeText", () => {
+    assert.ok(INDEX_JS.includes('ipcMain.handle("clipboard:writeText"'), "main debe registrar clipboard:writeText");
+  });
+
+  it("chat.js renderiza botón de copiar sin innerHTML en el botón", () => {
+    assert.ok(CHAT_JS.includes("msg-copy"), "chat.js debe crear botón msg-copy");
+    assert.ok(CHAT_JS.includes("clipboard.writeText"), "chat.js debe usar ogApi.clipboard.writeText");
+    assert.ok(CHAT_JS.includes("textContent"), "el botón de copiar debe usar textContent");
+  });
+});

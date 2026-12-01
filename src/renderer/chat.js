@@ -428,6 +428,7 @@ function ensureAssistantMessage() {
     el = document.createElement("div");
     el.className = "message assistant streaming";
     el.innerHTML = '<div class="msg-content"></div><div class="typing"><span></span><span></span><span></span></div>';
+    addCopyButton(el, "");
     messagesEl.appendChild(el);
     scrollBottom();
   }
@@ -441,6 +442,7 @@ function ensureAgentAssistant(id) {
     el.className = "message assistant agent-stream";
     el.dataset.id = id;
     el.innerHTML = '<div class="msg-content"></div>';
+    addCopyButton(el, "");
     messagesEl.appendChild(el);
     scrollBottom();
   }
@@ -475,6 +477,7 @@ export function createErrorMessage(msg) {
   const div = document.createElement("div");
   div.className = "message assistant error-msg";
   div.innerHTML = `<div class="msg-content">${esc(msg)}</div>`;
+  addCopyButton(div, msg);
   messagesEl.appendChild(div);
   scrollBottom();
   return div;
@@ -484,8 +487,24 @@ function addMessage(role, content) {
   const div = document.createElement("div");
   div.className = `message ${role}`;
   div.innerHTML = `<div class="msg-content">${markdown(content)}</div>`;
+  addCopyButton(div, content);
   messagesEl.appendChild(div);
   scrollBottom();
+}
+
+function addCopyButton(msgEl, text) {
+  const btn = document.createElement("button");
+  btn.className = "msg-copy";
+  btn.textContent = "Copiar";
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const content = msgEl.querySelector(".msg-content");
+    const txt = content ? content.textContent : (text || "");
+    if (state.ogApi && state.ogApi.clipboard && state.ogApi.clipboard.writeText) {
+      state.ogApi.clipboard.writeText(txt);
+    }
+  });
+  msgEl.appendChild(btn);
 }
 
 function finishStreaming(aborted, err) {

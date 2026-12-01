@@ -114,6 +114,9 @@ contextBridge.exposeInMainWorld("ogApi", {
   shell: {
     openExternal: (url) => ipcRenderer.invoke("shell:openExternal", url),
   },
+  clipboard: {
+    writeText: (text) => ipcRenderer.invoke("clipboard:writeText", text),
+  },
   asset: {
     getUrl: (name) => ipcRenderer.invoke("asset:getUrl", name),
     getMonacoBaseUrl: () => ipcRenderer.invoke("asset:getMonacoBaseUrl"),

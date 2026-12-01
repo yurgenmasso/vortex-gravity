@@ -250,3 +250,10 @@ node node_modules/electron/install.js
 - **`chat.js` usa `hasFreeProvider`:** la inicialización consulta `ogApi.free.status()` y muestra `showNoFreeProviderNotice()` únicamente si `status.hasFreeProvider === false` y `free.select()` falla (o no hay Gateway público ni modelos locales). Si hay proveedor gratuito, se remueve cualquier aviso previo del DOM y la píldora queda limpia en `Auto Free ▾`.
 - **Versión:** `package.json` → `1.4.6`.
 
+## v1.4.7 — Corrección de rutas de streaming (anti-truncación) y copia de mensajes (2026-12-01)
+
+- **Corrección de URL de streaming:** `src/main/index.js` construye los endpoints de chat por concatenación de ruta (`base.replace(/\/+$/, '') + "/chat/completions"`) en `attemptFreeStream`, `callModelStream`, `attemptVortexStream`, `attemptLocalStream` y el handler `chat:stream`, y `/models` en `models:list`, `models:test` e `ipcTestProvider`. Antes, `new URL("/chat/completions", baseUrl)` trataba el path como absoluto y truncaba el path base de `baseUrl` (p. ej. `https://api.groq.com/openai/v1` → `https://api.groq.com/chat/completions` → HTTP 404 en Groq). Ahora se generan las rutas exactas: Groq `.../openai/v1/chat/completions`, OpenRouter `.../api/v1/chat/completions`, Gemini `.../v1beta/openai/chat/completions`, Vortex Gateway `.../gateway/ai/v1/chat/completions`.
+- **Copia de mensajes y portapapeles:** menú contextual nativo (`Copiar`, `Seleccionar todo`, `Cortar`/`Pegar` en editables) vía `win.webContents.on("context-menu")` y `clipboard` de Electron; IPC `clipboard:writeText` (solo escritura, tamaño acotado) expuesto como `ogApi.clipboard.writeText`; botón `Copiar` (`.msg-copy`, `document.createElement` + `textContent`, sin `innerHTML`) en mensajes de usuario, asistente, agente y errores; `user-select: text` en `.message` y `.msg-content`.
+- **Pruebas:** 11 nuevas pruebas (paridad de rutas Groq/OpenRouter/Gemini/Vortex Gateway, detección de construcción sin truncado, exposición de `ogApi.clipboard.writeText` y handler IPC, botón de copiar sin `innerHTML`). Suite completa: 266/266 PASS, 0 fallos.
+- **Versión:** `package.json` → `1.4.7`.
+

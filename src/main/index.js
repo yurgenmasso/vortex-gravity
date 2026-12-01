@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, Menu, clipboard } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
@@ -276,6 +276,35 @@ function createWindow() {
   });
   win.webContents.on("preload-error", (_e, path, err) => console.error("[PRELOAD ERROR]", path, err));
 
+  // ---------- Menú contextual nativo (Copiar / Seleccionar todo / Cortar / Pegar) ----------
+  win.webContents.on("context-menu", (event, params) => {
+    const template = [];
+    if (params.selectionText && params.selectionText.trim()) {
+      template.push({
+        label: "Copiar",
+        click: () => {
+          clipboard.writeText(params.selectionText);
+        },
+      });
+      template.push({
+        label: "Seleccionar todo",
+        click: () => {
+          win.webContents.executeJavaScript("document.execCommand('selectAll')");
+        },
+      });
+      template.push({ type: "separator" });
+    }
+    if (params.isEditable) {
+      template.push({ label: "Cortar", role: "cut" });
+      template.push({ label: "Copiar", role: "copy" });
+      template.push({ label: "Pegar", role: "paste" });
+    }
+    if (template.length > 0) {
+      const menu = Menu.buildFromTemplate(template);
+      menu.popup({ window: win });
+    }
+  });
+
   // Autotest de botones (VG_SELFTEST=1)
   if (process.env.VG_SELFTEST === "1") {
     win.webContents.on("did-finish-load", async () => {
@@ -454,7 +483,7 @@ ipcMain.handle("models:list", async (_, { modelProfileId }) => {
     if (!model) return { ok: false, error: "Modelo no encontrado" };
     const baseUrl = model.baseUrl || "http://localhost:11434/v1";
     const apiKey = model.apiKey || "";
-    const url = new URL("/models", baseUrl).toString();
+    const url = new URL(baseUrl.replace(/\/+$/, '') + "/models").toString();
     const headers = { Accept: "application/json" };
     if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
     const controller = new AbortController();
@@ -564,7 +593,7 @@ ipcMain.handle("models:test", async (_, { modelProfileId }) => {
     if (!model) return { ok: false, error: "Modelo no encontrado", ms: Date.now() - start };
     const baseUrl = model.baseUrl || "http://localhost:11434/v1";
     const apiKey = model.apiKey || "";
-    const url = new URL("/models", baseUrl).toString();
+    const url = new URL(baseUrl.replace(/\/+$/, '') + "/models").toString();
     const headers = { Accept: "application/json" };
     if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
     const controller = new AbortController();
@@ -655,7 +684,7 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
 
   (async () => {
     try {
-      const url = new URL("/chat/completions", baseUrl || "http://localhost:11434/v1").toString();
+      const url = new URL((baseUrl || "http://localhost:11434/v1").replace(/\/+$/, '') + "/chat/completions").toString();
       if (!isAllowedHost(url)) {
         sender.send("chat:error", id, "Host no permitido en lista blanca (anti-SSRF)");
         streams.delete(id);
@@ -734,7 +763,7 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
 });
 
 async function attemptFreeStream(sender, id, model, baseUrl, apiKey, messages, controller) {
-  const url = new URL("/chat/completions", baseUrl || "http://localhost:11434/v1").toString();
+  const url = new URL((baseUrl || "http://localhost:11434/v1").replace(/\/+$/, '') + "/chat/completions").toString();
   if (!isAllowedHost(url)) {
     return { ok: false, error: "Host no permitido en lista blanca (anti-SSRF)", retryable: false };
   }
@@ -800,7 +829,7 @@ async function attemptFreeStream(sender, id, model, baseUrl, apiKey, messages, c
 }
 
 async function attemptVortexStream(sender, id, model, baseUrl, apiKey, messages, controller, modelMeta) {
-  const url = new URL("/gateway/ai/v1/chat/completions", baseUrl || freeRouter.VORTEX_GATEWAY_DEFAULT_URL).toString();
+  const url = new URL((baseUrl || freeRouter.VORTEX_GATEWAY_DEFAULT_URL).replace(/\/+$/, '') + "/gateway/ai/v1/chat/completions").toString();
   if (!isAllowedVortexHost(url)) {
     return { ok: false, error: "Host Vortex Gateway no permitido", retryable: false };
   }
@@ -882,7 +911,7 @@ async function attemptLocalStream(sender, id, model, baseUrl, apiKey, messages, 
     if (localProvider === "ollama") {
       url = new URL("/api/chat", chatBase.replace(/\/v1$/, "")).toString();
     } else {
-      url = new URL("/chat/completions", chatBase).toString();
+      url = new URL(chatBase.replace(/\/+$/, '') + "/chat/completions").toString();
     }
   } catch (_) {
     return { ok: false, error: "URL de servidor local no válida", retryable: false };
@@ -1002,7 +1031,7 @@ function buildAgentMessages(systemPrompt, messages) {
 }
 
 async function callModelStream({ sender, id, model, baseUrl, apiKey, messages, signal, onChunk, onDone, onError }) {
-  const url = new URL("/chat/completions", baseUrl || "http://localhost:11434/v1").toString();
+  const url = new URL((baseUrl || "http://localhost:11434/v1").replace(/\/+$/, '') + "/chat/completions").toString();
   const headers = {
     "Content-Type": "application/json",
     Accept: "text/event-stream",
@@ -1463,6 +1492,18 @@ ipcMain.handle("app:version", () => {
   return app.getVersion();
 });
 
+// ---------- IPC: clipboard write-only ----------
+ipcMain.handle("clipboard:writeText", async (_, text) => {
+  if (typeof text !== "string") return { ok: false, error: "Texto requerido" };
+  if (text.length > 2_000_000) return { ok: false, error: "Texto demasiado largo" };
+  try {
+    clipboard.writeText(text);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
 // ---------- IPC: audio transcribe (Whisper via Groq/OpenAI) ----------
 ipcMain.handle("audio:transcribe", async (_, { audioBase64, mimeType }) => {
   try {
@@ -1902,7 +1943,7 @@ ipcMain.handle("ollama:listModels", async () => {
 });
 
 async function ipcTestProvider(provider, baseUrl, apiKey) {
-  const testUrl = new URL("/models", baseUrl || "http://localhost:11434/v1").toString();
+  const testUrl = new URL((baseUrl || "http://localhost:11434/v1").replace(/\/+$/, '') + "/models").toString();
   if (!isAllowedHost(testUrl)) return { ok: false, error: "Host no permitido en lista blanca" };
   const headers = { Accept: "application/json" };
   if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
