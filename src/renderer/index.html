@@ -28,12 +28,19 @@
       </div>
 
       <div class="sidebar-section">
-        <div class="section-head">
-          <span>Proyectos</span>
-          <button class="iconbtn btn-sm" id="ws-add" title="Abrir carpeta como proyecto">+</button>
+        <div class="sidebar-actions">
+          <button class="sidebar-action" id="ws-new-session" title="Nueva sesión (Ctrl+N)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            Nueva sesión
+            <span class="kbd">Ctrl+N</span>
+          </button>
+          <button class="sidebar-action" id="ws-search" title="Buscar proyectos y chats">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            Buscar
+          </button>
         </div>
         <div class="projects-search-wrap">
-          <input type="text" class="projects-search" id="sb-projects-search" placeholder="Buscar...">
+          <input type="text" class="projects-search" id="sb-projects-search" placeholder="Buscar proyectos y chats...">
         </div>
         <div class="projects-list" id="projects-list">
           <!-- Proyectos y conversaciones renderizados por app.js -->
@@ -44,7 +51,7 @@
         <div class="sidebar-profile">
           <div class="profile-name">Vortex Core</div>
           <button class="iconbtn" id="sb-settings" title="Configuración / Modelos">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 14.18a1.65 1.65 0 0 0-1-1.51 2 2 0 0 1-2.83 0l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82-.33h.09A1.65 1.65 0 0 0 19.4 15"/></svg>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 3v1M12 21v1M3 12h1M21 12h1M17.66 5.66l0.71 0.71M6.34 17.66l-0.71 0.71M17.66 17.66l0.71-0.71M6.34 6.34l-0.71-0.71"/></svg>
           </button>
         </div>
       </div>
@@ -96,7 +103,7 @@
         <div class="tab-panel tab-agent active" id="panel-agent">
           <div class="conversation-wrap" id="conversation-wrap">
             <div class="welcome" id="welcome">
-              <div class="wl-brand"><img id="wl-logo" src="../../assets/vortex-logo.png" alt="VORTEX Gravity"></div>
+              <div class="wl-brand"><img id="wl-logo" src="./assets/vortex-gravity-logo.jpg" alt="VORTEX Gravity"></div>
               <h1 class="wl-title">¿Qué vamos a construir hoy?</h1>
               <p class="wl-sub">Inicia un chat con tu modelo favorito.</p>
             </div>
@@ -116,11 +123,10 @@
                     <span class="mode-label" id="cb-mode-label">Ask</span>
                     <button class="dropdown-btn" id="cb-mode-btn" title="Modo de conversación">&blacktriangledown;</button>
                   </div>
-                  <button class="autofree-select" id="cb-autofree" type="button" title="Auto Free (modelos $0) con recuperación T1→T2→T3">
+                  <div class="autofree-select" id="cb-autofree" title="Auto Free · modelos $0 con recuperación T1→T2→T3">
                     <span class="autofree-label">Auto Free</span>
-                    <span class="autofree-tier" id="cb-autofree-tier">T1</span>
                     <button class="dropdown-btn" id="cb-autofree-btn" type="button" title="Selector de modelos">&blacktriangledown;</button>
-                  </button>
+                  </div>
                 </div>
                 <div class="cb-right">
                   <button class="auto-select" id="cb-auto" type="button" title="Modo de permisos: Auto">
@@ -145,7 +151,6 @@
                 <circle class="status-ring-bg" cx="12" cy="12" r="9" stroke-width="3" fill="none"></circle>
                 <circle class="status-ring-fill" cx="12" cy="12" r="9" stroke-width="3" fill="none" stroke-dasharray="56" stroke-dashoffset="56" style="transform:rotate(-90deg);transform-origin:12px 12px;"></circle>
               </svg>
-              <span class="status-router" id="sb-router-status">Sin llave gratuita</span>
             </div>
           </div>
         </div>

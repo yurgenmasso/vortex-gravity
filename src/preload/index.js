@@ -90,6 +90,9 @@ contextBridge.exposeInMainWorld("ogApi", {
     refresh: () => ipcRenderer.invoke("free:refresh"),
     select: (opts) => ipcRenderer.invoke("free:select", opts),
   },
+  billing: {
+    openProvider: (providerId) => ipcRenderer.invoke("billing:openProvider", providerId),
+  },
   vortex: {
     connect: (opts) => ipcRenderer.invoke("vortex:connect", opts),
     disconnect: () => ipcRenderer.invoke("vortex:disconnect"),

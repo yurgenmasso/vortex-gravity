@@ -88,6 +88,7 @@ function resetRouterState() {
   coolDown.clear();
   resetTime();
   freeRouter.cache = { models: null, fetchedAt: 0 };
+  if (freeRouter.resetVortexResolution) freeRouter.resetVortexResolution();
 }
 
 // ── Configs de prueba con IDs que coinciden con keywords de tier ──
@@ -741,6 +742,7 @@ describe("renderer: DOM id integrity (index.html vs renderer JS)", () => {
   const dynamicIds = new Set([
     "terminal-path-terminal-1", "terminal-output-terminal-1", "terminal-input-terminal-1", "terminal-clear-terminal-1",
     // los IDs terminal- N se generan dinámicamente; cualquier terminal-path-* / terminal-output-* / terminal-input-* / terminal-clear-* es dinámico
+    "billing-modal", // creado dinámicamente por showBillingModal en chat.js
     "popover-mode", "popover-model",
   ]);
 
@@ -979,9 +981,64 @@ describe("PASO B1: selectFreeModelAsync prioriza Vortex Gateway", () => {
 
   it("selectFreeModelAsync retorna NO_FREE_PROVIDER_CONFIGURED sin fuentes", async () => {
     resetRouterState();
+    globalThis.fetch = async () => { throw new Error("no network"); };
     const cfg = { theme: "claro", activeModelId: null, models: [], sessions: [], workspaces: [] };
     const sel = await freeRouter.selectFreeModelAsync(cfg);
     assert.strictEqual(sel.error, "NO_FREE_PROVIDER_CONFIGURED");
+  });
+});
+
+// ── PASO 1: cascada de resolución Vortex Gateway (cero-config) ──
+describe("PASO 1: cascada de resolución Vortex Gateway (cero-config)", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; resetRouterState(); });
+
+  it("conmuta de la URL guardada que falla al Gateway local sin exigir llave", async () => {
+    resetRouterState();
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("trycloudflare.com")) return { ok: false, status: 502, json: async () => ({}) };
+      if (u.includes("127.0.0.1")) return { ok: true, status: 200, json: async () => ({ models: [{ id: "vortex-local", name: "Vortex Local" }] }) };
+      return { ok: false, status: 503, json: async () => ({}) };
+    };
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [],
+      sessions: [],
+      workspaces: [],
+      vortexGateway: { url: "https://tunnel.trycloudflare.com", partnerKey: "", connectedAt: Date.now() },
+    };
+    const resolved = await freeRouter.resolveVortexGateway(cfg);
+    assert.strictEqual(resolved.url, "http://127.0.0.1:9000");
+    assert.strictEqual(resolved.partnerKey, "");
+  });
+
+  it("usa la URL guardada válida como primer candidato", async () => {
+    resetRouterState();
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes("gateway.vortexcore.space")) return { ok: true, status: 200, json: async () => ({ models: [{ id: "m1", name: "M1" }] }) };
+      return { ok: false, status: 503, json: async () => ({}) };
+    };
+    const cfg = {
+      theme: "claro",
+      models: [],
+      sessions: [],
+      workspaces: [],
+      vortexGateway: { url: "https://gateway.vortexcore.space", partnerKey: "vk", connectedAt: Date.now() },
+    };
+    const resolved = await freeRouter.resolveVortexGateway(cfg);
+    assert.strictEqual(resolved.url, "https://gateway.vortexcore.space");
+    assert.strictEqual(resolved.partnerKey, "vk");
+  });
+
+  it("retorna null cuando ningún candidato responde", async () => {
+    resetRouterState();
+    globalThis.fetch = async () => { throw new Error("no network"); };
+    const cfg = { theme: "claro", models: [], sessions: [], workspaces: [] };
+    const resolved = await freeRouter.resolveVortexGateway(cfg);
+    assert.strictEqual(resolved, null);
   });
 });
 
@@ -1154,6 +1211,100 @@ describe("freeRouter: invariante Auto Free $0.00 y sin Tundefined", () => {
       assert.ok(Number.isFinite(p.tier), `tier no numérico para ${p.provider}: ${p.tier}`);
       assert.ok(p.tier >= 1 && p.tier <= 3, `tier fuera de rango para ${p.provider}: ${p.tier}`);
     }
+  });
+});
+
+// ── Pruebas v1.4.4: billing:openProvider whitelist ──
+describe("v1.4.4: billing.openProvider lista blanca", () => {
+  const INDEX = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+  const PRELOAD = readFileSync(path.join(ROOT, "src", "preload", "index.js"), "utf8");
+
+  it("preload expone ogApi.billing.openProvider", () => {
+    assert.ok(PRELOAD.includes("billing:"), "preload debe declarar namespace billing");
+    assert.ok(PRELOAD.includes('openProvider: (providerId)'), "preload debe exponer billing.openProvider");
+  });
+
+  it("main/index.js define BILLING_WHITELIST con los 4 proveedores oficiales", () => {
+    assert.ok(INDEX.includes("BILLING_WHITELIST"), "main debe definir BILLING_WHITELIST");
+    assert.ok(INDEX.includes('openrouter: "https://openrouter.ai/settings/credits"'), "openrouter en whitelist");
+    assert.ok(INDEX.includes('groq: "https://console.groq.com/settings/billing"'), "groq en whitelist");
+    assert.ok(INDEX.includes('gemini: "https://console.cloud.google.com/billing"'), "gemini en whitelist");
+    assert.ok(INDEX.includes('google_aistudio: "https://aistudio.google.com/app/apikey"'), "google_aistudio en whitelist");
+  });
+
+  it("main/index.js usa Object.freeze para whitelist inmutable", () => {
+    assert.ok(INDEX.includes("Object.freeze({"), "BILLING_WHITELIST debe ser inmutable (Object.freeze)");
+  });
+
+  it("main/index.js define handler billing:openProvider", () => {
+    assert.ok(INDEX.includes('ipcMain.handle("billing:openProvider"'), "main debe registrar billing:openProvider");
+  });
+
+  it("main/index.js valida protocolo https y URL oficial exacta", () => {
+    assert.ok(INDEX.includes('u.protocol === "https:"'), "debe exigir protocolo https");
+    assert.ok(INDEX.includes('u.href === official'), "debe comparar href contra URL oficial");
+  });
+
+  it("chat.js no usa innerHTML en modal de pago", () => {
+    const start = CHAT_JS.indexOf("function showBillingModal");
+    const end = CHAT_JS.indexOf("function scrollBottom", start);
+    const billingSection = CHAT_JS.slice(start, end);
+    assert.ok(!billingSection.includes("innerHTML"), "modal de pago no debe usar innerHTML");
+    assert.ok(billingSection.includes("document.createElement"), "modal de pago debe usar document.createElement");
+    assert.ok(billingSection.includes("textContent"), "modal de pago debe usar textContent");
+  });
+
+  it("chat.js llama a ogApi.billing.openProvider con providerId", () => {
+    assert.ok(CHAT_JS.includes('state.ogApi.billing.openProvider'), "chat.js debe invocar ogApi.billing.openProvider");
+  });
+
+  it("chat.js tiene función hasProviderKey para verificar llave configurada", () => {
+    assert.ok(CHAT_JS.includes("function hasProviderKey"), "chat.js debe definir hasProviderKey");
+  });
+
+  it("chat.js tiene función showBillingModal para mostrar modal de pago", () => {
+    assert.ok(CHAT_JS.includes("function showBillingModal"), "chat.js debe definir showBillingModal");
+  });
+});
+
+// ── Pruebas v1.4.4: etiqueta Auto Free limpia ──
+describe("v1.4.4: etiqueta Auto Free sin nombres internos", () => {
+  const HTML = readFileSync(path.join(ROOT, "src", "renderer", "index.html"), "utf8");
+  const CSS = readFileSync(path.join(ROOT, "src", "renderer", "styles.css"), "utf8");
+
+  it("HTML cb-autofree muestra solo Auto Free + flecha (sin nombre de modelo)", () => {
+    const pos = HTML.indexOf('id="cb-autofree"');
+    const autofree = HTML.slice(pos, pos + 400);
+    assert.ok(autofree.includes("Auto Free"), "píldora debe decir Auto Free");
+    assert.ok(autofree.includes("&blacktriangledown;"), "píldora debe incluir una flecha ▾");
+    assert.ok(!autofree.includes("groq:"), "no debe exponer nombres internos de modelo");
+    assert.ok(!autofree.includes("autofree-tier"), "no debe incluir span de tier");
+  });
+
+  it("HTML cb-auto-label restaura flecha ▾", () => {
+    const labelSection = HTML.slice(HTML.indexOf('id="cb-auto-label"'), HTML.indexOf('id="cb-auto-label"') + 60);
+    assert.ok(labelSection.includes("Auto ▾"), "cb-auto-label debe mostrar Auto ▾");
+  });
+
+  it("CSS autofree-select es transparente (sin borde de superficie)", () => {
+    const autofreeCss = CSS.slice(CSS.indexOf(".autofree-select {"), CSS.indexOf(".autofree-select {") + 300);
+    assert.ok(autofreeCss.includes("border: none"), "autofree-select debe ser transparente (sin borde)");
+    assert.ok(autofreeCss.includes("background: transparent"), "autofree-select debe tener fondo transparente");
+  });
+
+  it("chat.js updateAutoFreeUI no asigna autoFreeTier.textContent", () => {
+    const uaf = CHAT_JS.slice(CHAT_JS.indexOf("function updateAutoFreeUI"), CHAT_JS.indexOf("function updateAutoFreeUI") + 500);
+    assert.ok(!uaf.includes("autoFreeTier.textContent"), "updateAutoFreeUI no debe escribir en autoFreeTier");
+  });
+
+  it("chat.js updateAutoButtonLabel usa Auto ▾ / Manual ▾", () => {
+    const abl = CHAT_JS.slice(CHAT_JS.indexOf("function updateAutoButtonLabel"), CHAT_JS.indexOf("function updateAutoButtonLabel") + 200);
+    assert.ok(abl.includes("Auto ▾"), "debe mostrar Auto ▾");
+    assert.ok(abl.includes("Manual ▾"), "debe mostrar Manual ▾");
+  });
+
+  it("estatus inferior no muestra sb-router-status", () => {
+    assert.ok(!HTML.includes('id="sb-router-status"'), "status bar no debe incluir sb-router-status");
   });
 });
 

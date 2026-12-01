@@ -226,3 +226,12 @@ node node_modules/electron/install.js
 - **`hasFreeProvider`:** `free:status` y `models:catalog` reportan el pool Auto Free como listo cuando el Gateway responde, de modo que `chat.js` no muestra el aviso de configurar API al abrir la app.
 - **Fix `.update-bar` / `checkForUpdates` anti-bucle:** el verificador de actualizaciones compara semver y solo abre la barra cuando hay un `.exe` válido del release; se evita el bucle de reapertura.
 - **Versión:** `package.json` → `1.4.3`.
+
+## v1.4.4 — Paridad Kilo, Auto Free transparente y pasarela oficial de pago (2026-12-01)
+
+- **Píldora Auto Free transparente:** el compositor muestra únicamente el ícono SVG + texto `Auto Free` + una sola flecha `▾` integrada dentro del botón (nunca expone `groq:llama-3.3-70b-versatile`, `T1` ni nombres internos de modelos). La rotación silenciosa entre proveedores/modelos gratuitos continúa en segundo plano. Se restaura la flecha `▾` en el botón de permisos (`Auto ▾` / `Manual ▾`).
+- **Barra de estado inferior simplificada:** solo `↑ <in>  ↓ <out>  $0.00` + anillo circular SVG de llenado de contexto; se elimina el texto fijo `Sin llave gratuita` (usa solo `title` informativo en el anillo SVG).
+- **Sidebar plano estilo Kilo:** zona media rediseñada con estética minimalista y plana (sin tarjetas encajonadas ni bordes pesados): dos acciones planas arriba (`Nueva sesión` con Ctrl+N, `Buscar` con desplegable de campo), encabezados de proyecto como filas planas (`[ícono carpeta] <Nombre> ▾` con botones discretos `+` para nueva conversación y `+` agregar carpeta), subtítulo `Activas`, filas de conversación planas con fondo `#EFEFF4` solo en la sesión seleccionada, y `Sin proyecto` oculto cuando no hay conversaciones huérfanas.
+- **Pasarela oficial de pago:** canal IPC `billing:openProvider` con lista blanca inmutable de 4 URLs HTTPS oficiales (`openrouter`, `groq`, `gemini`, `google_aistudio`); rechaza cualquier otro valor o protocolo. Al seleccionar un perfil/modelo de pago sin llave configurada, se muestra un modal (`document.createElement` + `textContent`, sin `innerHTML`) con botón a la pasarela oficial del sistema y botón para ingresar llave activa en Configuración. Invariante fail-closed `$0.00` de Auto Free mantenido.
+- **Versión:** `package.json` → `1.4.4`.
+

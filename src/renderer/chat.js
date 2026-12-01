@@ -14,12 +14,10 @@ const filePicker = $("file-picker");
 const attachmentsEl = $("attachments");
 const tbTitle = $("tb-title");
 const autoFreeBtn = $("cb-autofree");
-const autoFreeTier = $("cb-autofree-tier");
 const sbContextRing = $("sb-context-ring");
 const sbCost = $("sb-cost");
 const sbTokensIn = $("sb-tokens-in");
 const sbTokensOut = $("sb-tokens-out");
-const sbRouter = $("sb-router-status");
 const cbAutoBtn = $("cb-auto");
 const cbAutoLabel = $("cb-auto-label");
 
@@ -390,6 +388,7 @@ async function appCreateNewChat() {
 export function loadSession(session) {
   state.sessionId = session.id;
   state.workspace = session.workspace || null;
+  window._activeSessionId = session.id;
   tbTitle.textContent = session.title || "Sesión";
   messagesEl.innerHTML = "";
   welcomeEl.style.display = "none";
@@ -819,6 +818,14 @@ async function renderModelPopover() {
       row.appendChild(actions);
       row.addEventListener("click", (e) => {
         if (e.target.closest(".popover-model-btn-info") || e.target.closest(".popover-model-btn-fav")) return;
+        if (am.key !== "free") {
+          const provMap = { efficient: "groq", balanced: "openrouter", frontier: "openrouter", small: "groq" };
+          const prov = provMap[am.key] || "openrouter";
+          if (!hasProviderKey(prov)) {
+            showBillingModal(prov, BILLING_PROVIDER_NAMES[prov] || prov);
+            return;
+          }
+        }
         state.autoFree = { tier: Number(am.tier.replace("T", "") || 1), modelId: am.key, provider: "auto" };
         state.autoFreeTier = am.tier;
         state.autoFreeModelName = am.label;
@@ -880,10 +887,17 @@ async function renderModelPopover() {
       actions.appendChild(fav);
       row.appendChild(actions);
       row.addEventListener("click", () => {
-        state.autoFree = { tier: Number(m.tier) || 2, modelId: m.id || m.name, provider: m.provider || "openrouter" };
+        const badge = priceBadge(m.pricing?.prompt, m.pricing?.completion);
+        const isPaid = badge.label !== "Free";
+        const provider = m.provider || "openrouter";
+        if (isPaid && !hasProviderKey(provider)) {
+          showBillingModal(provider, BILLING_PROVIDER_NAMES[provider] || provider);
+          return;
+        }
+        state.autoFree = { tier: Number(m.tier) || 2, modelId: m.id || m.name, provider: provider };
         state.autoFreeTier = tierLabel(m.tier, m.provider);
         state.autoFreeModelName = m.name || m.id;
-        state.autoFreeProvider = m.provider || "openrouter";
+        state.autoFreeProvider = provider;
         updateAutoFreeUI();
         closePopover();
       });
@@ -909,7 +923,7 @@ async function renderModelPopover() {
 }
 
 async function updateStatusBar() {
-  if (!sbTokensIn || !sbTokensOut || !sbCost || !sbRouter || !sbContextRing) return;
+  if (!sbTokensIn || !sbTokensOut || !sbCost || !sbContextRing) return;
   try {
     const res = await state.ogApi.changes.branch({ workspace: state.workspace });
     const sbBranch = document.getElementById("sb-branch");
@@ -918,22 +932,7 @@ async function updateStatusBar() {
     const sbBranch = document.getElementById("sb-branch");
     if (sbBranch) sbBranch.textContent = "—";
   }
-  try {
-    const st = await state.ogApi.free.status({ tierPreference: 1 });
-    const sel = st.selected;
-    let text = "Sin llave gratuita";
-    if (st.hasFreeProvider || (sel && !sel.error)) {
-      const tierText = sel && sel.tier === 1 ? "Listo" : "Respaldo";
-      text = sel && sel.tier ? `T${sel.tier} ${tierText}` : "Auto Free listo";
-    } else if (sel && sel.error === "NO_FREE_PROVIDER_CONFIGURED") {
-      text = "Sin llave gratuita";
-    }
-    sbRouter.textContent = text;
-    sbCost.textContent = "$0.00";
-  } catch (_) {
-    sbRouter.textContent = "Sin llave gratuita";
-    sbCost.textContent = "$0.00";
-  }
+  sbCost.textContent = "$0.00";
   sbTokensIn.textContent = formatCompact(state.sessionTokens);
   sbTokensOut.textContent = formatCompact(state.sessionTokensOut);
 
@@ -963,19 +962,13 @@ function showNoFreeProviderNotice() {
 function updateAutoFreeUI() {
   if (!state.autoFree) {
     autoFreeBtn.classList.remove("active");
-    autoFreeTier.textContent = "Auto Free";
-    autoFreeTier.style.color = "#6B7280";
     autoFreeBtn.title = "Auto Free (desactivado)";
     updateAutoButtonLabel();
     updateStatusBar();
     return;
   }
   autoFreeBtn.classList.add("active");
-  const label = state.autoFreeModelName || state.autoFree.modelId || "Auto Free";
-  const tier = normalizeTierLabel(state.autoFreeTier || "T1", state.autoFreeProvider);
-  autoFreeTier.textContent = `${label} ${tier ? " · " + tier : ""}`;
-  autoFreeTier.style.color = "#4F3CC9";
-  autoFreeBtn.title = `${label} · $0.00`;
+  autoFreeBtn.title = "Auto Free · $0.00";
   updateAutoButtonLabel();
   updateStatusBar();
 }
@@ -994,6 +987,97 @@ function updateAutoButtonLabel() {
   cbAutoLabel.textContent = state.approvalMode === "manual" ? "Manual ▾" : "Auto ▾";
   cbAutoBtn.title = `Modo de permisos: ${state.approvalMode === "manual" ? "Manual" : "Auto"}`;
   cbAutoBtn.classList.toggle("active", state.approvalMode === "auto");
+}
+
+/* ---------- Billing: pasarela de pago oficial ---------- */
+const BILLING_PROVIDER_NAMES = {
+  openrouter: "OpenRouter",
+  groq: "Groq",
+  gemini: "Gemini",
+  google_aistudio: "Google AI Studio",
+};
+
+function hasProviderKey(providerId) {
+  if (!providerId) return false;
+  const models = state.models || [];
+  return models.some((m) => m.provider === providerId && m.apiKey);
+}
+
+function showBillingModal(providerId, providerName) {
+  const existing = document.getElementById("billing-modal");
+  if (existing) existing.remove();
+
+  const modal = document.createElement("div");
+  modal.id = "billing-modal";
+  modal.className = "modal";
+  modal.style.display = "flex";
+
+  const backdrop = document.createElement("div");
+  backdrop.className = "modal-backdrop";
+  modal.appendChild(backdrop);
+
+  const panel = document.createElement("div");
+  panel.className = "modal-panel";
+  panel.style.width = "520px";
+
+  const head = document.createElement("div");
+  head.className = "modal-head";
+  const h3 = document.createElement("h3");
+  h3.textContent = "Llave de pago requerida";
+  head.appendChild(h3);
+  const close = document.createElement("button");
+  close.className = "mb-close";
+  close.textContent = "✕";
+  close.title = "Cerrar";
+  head.appendChild(close);
+  panel.appendChild(head);
+
+  const body = document.createElement("div");
+  body.className = "modal-body";
+  body.style.padding = "26px 22px";
+  const msg = document.createElement("div");
+  msg.style.marginBottom = "18px";
+  msg.style.fontSize = "14px";
+  msg.style.color = "var(--text)";
+  msg.textContent = `El modelo seleccionado requiere una llave de pago de ${providerName}. Configura una llave activa o abre la pasarela oficial.`;
+  body.appendChild(msg);
+
+  const hint = document.createElement("div");
+  hint.className = "mb-hint";
+  hint.textContent = "La llave se guarda cifrada localmente con safeStorage y nunca sale de este equipo.";
+  body.appendChild(hint);
+  panel.appendChild(body);
+
+  const foot = document.createElement("div");
+  foot.className = "modal-foot";
+  foot.style.justifyContent = "flex-end";
+  const btnSettings = document.createElement("button");
+  btnSettings.className = "btn btn-ghost";
+  btnSettings.type = "button";
+  btnSettings.textContent = "Ingresar llave activa";
+  btnSettings.addEventListener("click", () => {
+    modal.remove();
+    openSettings();
+  });
+  const btnPortal = document.createElement("button");
+  btnPortal.className = "btn btn-primary";
+  btnPortal.type = "button";
+  btnPortal.textContent = `Ir a pasarela de pago de ${providerName}`;
+  btnPortal.addEventListener("click", async () => {
+    modal.remove();
+    try {
+      await state.ogApi.billing.openProvider(providerId);
+    } catch (_) {}
+  });
+  foot.appendChild(btnSettings);
+  foot.appendChild(btnPortal);
+  panel.appendChild(foot);
+  modal.appendChild(panel);
+
+  close.addEventListener("click", () => modal.remove());
+  backdrop.addEventListener("click", () => modal.remove());
+
+  document.body.appendChild(modal);
 }
 
 function renderPermissionsPopover() {

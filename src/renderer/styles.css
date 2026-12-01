@@ -306,7 +306,7 @@ input, textarea {
   text-align: center;
 }
 .wl-brand { margin-bottom: 20px; }
-.wl-brand img { width: 150px; height: auto; filter: drop-shadow(0 4px 12px rgba(0,0,0,0.08)); }
+.wl-brand img { object-fit: contain; height: 76px; max-width: 280px; border-radius: 10px; filter: drop-shadow(0 4px 12px rgba(0,0,0,0.08)); }
 .wl-title { font-size: 26px; font-weight: 700; margin-bottom: 8px; letter-spacing: -0.5px; }
 .wl-sub { color: var(--text-muted); margin-bottom: 32px; font-size: 15px; }
 
@@ -958,15 +958,6 @@ input, textarea {
 
 .session-menu-panel { z-index: 200; }
 
-/* ---------- Auto Free tier ---------- */
-.autofree-tier {
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--text-muted);
-  margin-left: 6px;
-  white-space: nowrap;
-}
-
 /* ---------- Diálogos ---------- */
 .form-row label {
   width: 110px;
@@ -1139,32 +1130,44 @@ webview { width: 100%; height: 100%; }
 .theme-desc { font-size: 11px; color: var(--text-muted); }
 
 /* ============================================================
-   Sidebar: Proyectos (jerárquico)
+   Sidebar: Proyectos (plano, estilo Kilo)
    ============================================================ */
-.sidebar-section { display: flex; flex-direction: column; gap: 8px; padding: 0 16px; flex: 1; min-height: 0; }
+.sidebar-section { display: flex; flex-direction: column; gap: 8px; padding: 0 14px; flex: 1; min-height: 0; }
 .section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
-  letter-spacing: 0.6px;
+  letter-spacing: 0.8px;
   text-transform: uppercase;
   color: var(--text-muted);
-  margin: 16px 0 8px 0;
+  margin: 14px 0 6px 0;
 }
-.projects-search-wrap { margin-bottom: 6px; }
+.sidebar-actions {
+  display: flex; flex-direction: column; gap: 6px; margin-bottom: 4px;
+}
+.sidebar-action {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; padding: 6px 10px; border-radius: 8px;
+  border: var(--border-width) solid var(--border);
+  background: var(--surface); color: var(--text);
+  font-size: 12.5px; font-weight: 600; cursor: pointer; text-align: left;
+}
+.sidebar-action:hover { background: var(--sidebar-hover); border-color: var(--border-hover); }
+.sidebar-action svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--sb-accent); }
+.sidebar-action.kbd { color: var(--text-muted); font-size: 11px; font-weight: 500; margin-left: auto; }
+.projects-search-wrap { position: relative; margin-bottom: 6px; display: none; }
 .projects-search {
   width: 100%; padding: 6px 10px; border-radius: var(--radius-sm);
   border: var(--border-width) solid var(--border);
   background: var(--surface); color: var(--text); font-size: 12px;
 }
 .projects-search::placeholder { color: var(--text-muted); }
-.projects-list { display: flex; flex-direction: column; gap: 2px; }
+.projects-list { display: flex; flex-direction: column; gap: 1px; }
 .project {
   border-radius: var(--radius-sm);
   overflow: hidden;
-  border: var(--border-width) solid var(--border);
   background: var(--surface);
   display: flex;
   flex-direction: column;
@@ -1173,42 +1176,70 @@ webview { width: 100%; height: 100%; }
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 10px;
+  padding: 6px 8px;
   cursor: pointer;
-  background: var(--surface-hover);
 }
 .project-head:hover { background: var(--sidebar-hover); }
+.project-icon {
+  width: 16px; height: 16px; flex-shrink: 0;
+  display: grid; place-items: center; color: var(--text-muted);
+}
+.project-icon svg { width: 14px; height: 14px; }
 .project-name {
-  font-size: 13px; font-weight: 600; color: var(--text);
+  font-size: 12.5px; font-weight: 600; color: var(--text);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  min-width: 0; flex: 1;
+  min-width: 0; flex: 1; margin-left: 6px;
+}
+.project-dropdown {
+  width: 16px; height: 16px; border-radius: 4px;
+  display: grid; place-items: center; font-size: 10px;
+  color: var(--text-muted); flex-shrink: 0;
+}
+.project-dropdown:hover { background: var(--sidebar-hover); color: var(--text); }
+.project-actions {
+  display: flex; gap: 4px; flex-shrink: 0;
 }
 .project-btn-add {
-  width: 24px; height: 24px; border-radius: 4px;
-  display: grid; place-items: center; font-size: 12px;
+  width: 20px; height: 20px; border-radius: 4px;
+  display: grid; place-items: center; font-size: 11px;
   color: var(--text-muted); flex-shrink: 0;
 }
 .project-btn-add:hover { background: var(--border); color: var(--text); }
 .project-menu {
-  width: 24px; height: 24px; border-radius: 4px;
-  display: grid; place-items: center; font-size: 14px;
+  width: 20px; height: 20px; border-radius: 4px;
+  display: grid; place-items: center; font-size: 11px;
   color: var(--text-muted); opacity: 0; flex-shrink: 0;
 }
 .project:hover .project-menu { opacity: 1; }
 .project-menu:hover { background: var(--sidebar-hover); color: var(--text); }
 .project-sessions {
   display: flex; flex-direction: column;
-  border-top: var(--border-width) solid var(--border);
 }
 .project-collapsed .project-sessions { display: none; }
+.subtitle-activas {
+  font-size: 10px; font-weight: 700; letter-spacing: 0.6px;
+  text-transform: uppercase; color: var(--text-muted);
+  margin: 10px 8px 4px 8px; display: none;
+}
 .session-item.project-session {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 10px;
-  font-size: 12.5px;
+  padding: 6px 8px;
+  font-size: 12px;
   position: relative;
+  border-radius: 6px;
+  cursor: pointer;
 }
+.session-item.project-session:hover { background: var(--sidebar-hover); }
+.session-item.project-session.active {
+  background: #EFEFF4; color: var(--sb-accent-dark-tint);
+  font-weight: 600;
+}
+.session-item .s-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); flex-shrink: 0;
+}
+.session-item.active .s-dot { background: var(--sb-accent); }
 .session-item .s-body {
   flex: 1;
   min-width: 0;
@@ -1220,17 +1251,25 @@ webview { width: 100%; height: 100%; }
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: 12px;
   color: #111827;
 }
+.session-item.active .s-title { color: var(--sb-accent-dark-tint); }
 .session-item .s-time {
-  font-size: 10.5px;
+  font-size: 10px;
   color: #9CA3AF;
-  margin-top: 2px;
+  margin-top: 1px;
 }
-.project-empty, .session-empty {
-  padding: 8px 10px; font-size: 12px; color: var(--text-muted);
+.session-item.active .s-time { color: var(--text-muted); }
+.session-menu {
+  width: 20px; height: 20px; border-radius: 4px;
+  display: grid; place-items: center;
+  font-size: 11px; color: var(--text-muted);
+  opacity: 0; flex-shrink: 0;
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
 }
+.session-item:hover .session-menu { opacity: 1; }
+.session-menu:hover { background: var(--sidebar-hover); color: var(--text); }
 
 /* Perfil del espacio (footer del sidebar) */
 .sidebar-profile {
@@ -1284,18 +1323,15 @@ webview { width: 100%; height: 100%; }
 }
 .autofree-select {
   position: relative; display: flex; align-items: center; gap: 6px;
-  border-radius: 10px; border: var(--border-width) solid var(--border);
-  background: var(--surface); padding: 2px 8px; min-width: 140px;
+  border-radius: 10px;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  min-width: auto;
   flex-shrink: 0; cursor: pointer;
 }
-.autofree-select * { pointer-events: none; }
-.autofree-select { pointer-events: auto; }
-.autofree-select #cb-autofree-btn { pointer-events: auto; }
 .autofree-label { font-size: 11px; font-weight: 600; color: var(--sb-accent); white-space: nowrap; }
-.autofree-tier { font-size: 10px; font-weight: 700; color: var(--text-muted); white-space: nowrap; }
-.autofree-select.active {
-  border-color: var(--sb-accent); background: var(--sb-accent-tint);
-}
+.autofree-select.active { border-color: var(--sb-accent); background: var(--sb-accent-tint); }
 .autofree-select.active .autofree-label { color: var(--sb-accent-dark-tint); }
 .auto-select {
   padding: 2px 8px; border-radius: 10px;
@@ -1373,7 +1409,6 @@ webview { width: 100%; height: 100%; }
 .status-tokens { display: flex; align-items: center; gap: 4px; color: #6B7280; font-variant-numeric: tabular-nums; }
 .tok-label { font-weight: 700; }
 .status-cost { font-family: var(--font-mono); color: #111827; font-weight: 600; }
-.status-router { font-size: 10px; font-weight: 600; color: #6B7280; white-space: nowrap; }
 .status-ring {
   width: 24px; height: 24px;
   display: block;

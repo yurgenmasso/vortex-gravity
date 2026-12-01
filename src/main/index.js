@@ -8,8 +8,10 @@ const { TOOLS, MAX_ITERATIONS, executeTool, xmlFallbackSystemPrompt, resolveSafe
 const freeRouter = require("./freeRouter");
 const { isAllowedHost, isAllowedVortexHost, getVortexGatewayProfile } = freeRouter;
 
-// URL por defecto del Vortex Gateway (Auto Free cero-config).
-const DEFAULT_VORTEX_GATEWAY_URL = "http://127.0.0.1:9000";
+// URL por defecto del Vortex Gateway (Auto Free cero-config): túnel HTTPS central.
+const DEFAULT_VORTEX_GATEWAY_URL = "https://gateway.vortexcore.space";
+// Gateway local en el mismo equipo (cascada: se prueba tras la URL guardada).
+const LOCAL_VORTEX_GATEWAY_URL = "http://127.0.0.1:9000";
 
 const USER_DATA = app.getPath("userData");
 const CONFIG_PATH = path.join(USER_DATA, "config.json");
@@ -523,12 +525,12 @@ ipcMain.handle("models:catalog", async () => {
     });
   }
 
-  // Vortex Gateway: modelos de malla autónoma (cero-config, sin llave requerida)
-  const vg = getVortexGatewayProfile(cfg);
+  // Vortex Gateway: modelos de malla autónoma (cero-config, cascada resiliente)
+  const vg = await freeRouter.resolveVortexGateway(cfg);
   let vgOk = false;
   if (vg) {
     try {
-      const vgModels = await freeRouter.fetchVortexGatewayModels(vg.serverUrl, vg.partnerKey);
+      const vgModels = await freeRouter.fetchVortexGatewayModels(vg.url, vg.partnerKey);
       for (const m of vgModels) {
         user.push({
           ...m,
@@ -1502,6 +1504,39 @@ ipcMain.handle("vortex:models", async (_) => {
   try {
     const models = await freeRouter.fetchVortexGatewayModels(vg.serverUrl, vg.partnerKey);
     return { ok: true, models };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+// ---------- IPC: billing:openProvider (pasarela oficial de pago) ----------
+const BILLING_WHITELIST = Object.freeze({
+  openrouter: "https://openrouter.ai/settings/credits",
+  groq: "https://console.groq.com/settings/billing",
+  gemini: "https://console.cloud.google.com/billing",
+  google_aistudio: "https://aistudio.google.com/app/apikey",
+});
+
+function isOfficialBillingUrl(providerId, url) {
+  if (!providerId || typeof providerId !== "string") return false;
+  const official = BILLING_WHITELIST[providerId];
+  if (!official) return false;
+  try {
+    const u = new URL(String(url));
+    return u.protocol === "https:" && u.href === official;
+  } catch (_) {
+    return false;
+  }
+}
+
+ipcMain.handle("billing:openProvider", async (_, providerId) => {
+  try {
+    const official = BILLING_WHITELIST[providerId];
+    if (!official) {
+      return { ok: false, error: "Proveedor de pago no válido" };
+    }
+    await shell.openExternal(official);
+    return { ok: true, url: official };
   } catch (e) {
     return { ok: false, error: e.message };
   }

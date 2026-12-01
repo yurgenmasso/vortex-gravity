@@ -56,6 +56,7 @@ function resetRouterState() {
   coolDown.clear();
   resetTime();
   freeRouter.cache = { models: null, fetchedAt: 0 };
+  if (freeRouter.resetVortexResolution) freeRouter.resetVortexResolution();
 }
 
 // ── Helpers locales (mirror de chat.js/styles) ──
@@ -470,6 +471,50 @@ describe("estrés B1: selectFreeModelAsync con Vortex Gateway", () => {
     const sel = await freeRouter.selectFreeModelAsync(cfg);
     assert.strictEqual(sel.error, undefined);
     assert.strictEqual(sel.reason, "tier-1");
+  });
+});
+
+// ── Pruebas v1.4.4: billing.openProvider whitelist (estrés) ──
+describe("estrés v1.4.4: billing.openProvider lista blanca estricta", () => {
+  const INDEX = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+  const PRELOAD = readFileSync(path.join(ROOT, "src", "preload", "index.js"), "utf8");
+
+  it("preload expone ogApi.billing.openProvider", () => {
+    assert.ok(PRELOAD.includes("billing:"), "preload debe declarar namespace billing");
+    assert.ok(PRELOAD.includes('openProvider: (providerId)'), "preload debe exponer billing.openProvider");
+  });
+
+  it("whitelist inmutable contiene solo los 4 proveedores oficiales", () => {
+    const providers = ["openrouter", "groq", "gemini", "google_aistudio"];
+    for (const p of providers) {
+      assert.ok(INDEX.includes(p + ":"), `whitelist debe incluir ${p}`);
+    }
+    assert.ok(INDEX.includes("Object.freeze({"), "whitelist debe ser inmutable");
+  });
+
+  it("whitelist no acepta IDs desconocidos ni protocolos no HTTPS", () => {
+    assert.ok(INDEX.includes('if (!official)'), "debe rechazar providerId desconocido");
+    assert.ok(INDEX.includes('u.protocol === "https:"'), "debe exigir https");
+    assert.ok(INDEX.includes('u.href === official'), "debe comparar URL oficial exacta");
+  });
+
+  it("chat.js valida hasProviderKey antes de seleccionar modelo de pago", () => {
+    assert.ok(CHAT_JS.includes("function hasProviderKey"), "chat.js debe definir hasProviderKey");
+    assert.ok(CHAT_JS.includes("!hasProviderKey"), "chat.js debe verificar ausencia de llave");
+  });
+
+  it("chat.js muestra modal showBillingModal para modelos de pago sin llave", () => {
+    assert.ok(CHAT_JS.includes("function showBillingModal"), "chat.js debe definir showBillingModal");
+    assert.ok(CHAT_JS.includes("showBillingModal("), "chat.js debe invocar showBillingModal");
+  });
+
+  it("chat.js modal usa document.createElement + textContent (sin innerHTML)", () => {
+    const start = CHAT_JS.indexOf("function showBillingModal");
+    const end = CHAT_JS.indexOf("function scrollBottom", start);
+    const billingSection = CHAT_JS.slice(start, end);
+    assert.ok(!billingSection.includes("innerHTML"), "modal no debe usar innerHTML");
+    assert.ok(billingSection.includes("document.createElement"), "debe usar document.createElement");
+    assert.ok(billingSection.includes("textContent"), "debe usar textContent");
   });
 });
 

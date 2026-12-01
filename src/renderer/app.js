@@ -7,7 +7,8 @@ const ogApi = window.ogApi;
 const $ = (id) => document.getElementById(id);
 const sidebar = $("sidebar");
 const settingsBtn = $("sb-settings");
-const wsAdd = $("ws-add");
+const wsNew = $("ws-new-session");
+const wsSearch = $("ws-search");
 const projectsSearch = $("sb-projects-search");
 const projectsList = $("projects-list");
 const updateBar = $("update-bar");
@@ -97,7 +98,7 @@ async function boot() {
     }
   });
 
-  wsAdd?.addEventListener("click", async () => {
+  wsNew?.addEventListener("click", async () => {
     const res = await ogApi.workspace.add();
     if (res) {
       activeWorkspace = res.path;
@@ -115,15 +116,19 @@ async function boot() {
     renderSidebar();
   });
 
+  wsSearch?.addEventListener("click", () => {
+    const wrap = document.querySelector(".projects-search-wrap");
+    if (wrap) {
+      const hidden = wrap.style.display === "none";
+      wrap.style.display = hidden ? "block" : "none";
+      if (hidden) projectsSearch?.focus();
+    }
+  });
+
   try { initChat(ogApi); } catch (_) {}
 
-  ;(async () => {
-    try {
-      const logoUrl = await ogApi.asset.getUrl("vortex-logo.png");
-      const l = $("wl-logo");
-      if (l) l.src = logoUrl;
-    } catch (_) { /* rutas relativas por defecto */ }
-  })();
+  // El logo central de bienvenida usa ./assets/vortex-gravity-logo.jpg (verde) y
+  // no se sobrescribe con el isotipo morado anterior.
 
   checkForUpdates();
 
@@ -201,10 +206,29 @@ function renderSidebar() {
     head.className = "project-head";
     head.title = w.path;
 
+    const icon = document.createElement("div");
+    icon.className = "project-icon";
+    icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3-2 3z"/></svg>';
+    head.appendChild(icon);
+
     const name = document.createElement("div");
     name.className = "project-name";
     name.textContent = w.name;
     head.appendChild(name);
+
+    const dropdown = document.createElement("button");
+    dropdown.className = "project-dropdown";
+    dropdown.type = "button";
+    dropdown.title = "Colapsar / expandir";
+    dropdown.textContent = "▾";
+    dropdown.addEventListener("click", (e) => {
+      e.stopPropagation();
+      projectEl.classList.toggle("project-collapsed");
+    });
+    head.appendChild(dropdown);
+
+    const actions = document.createElement("div");
+    actions.className = "project-actions";
 
     const btnAdd = document.createElement("button");
     btnAdd.className = "project-btn-add";
@@ -222,7 +246,7 @@ function renderSidebar() {
       renderSidebar();
       switchToTab("agent");
     });
-    head.appendChild(btnAdd);
+    actions.appendChild(btnAdd);
 
     const menu = document.createElement("button");
     menu.className = "project-menu";
@@ -233,7 +257,9 @@ function renderSidebar() {
       e.stopPropagation();
       openProjectMenu(w, menu);
     });
-    head.appendChild(menu);
+    actions.appendChild(menu);
+
+    head.appendChild(actions);
 
     const sessionsEl = document.createElement("div");
     sessionsEl.className = "project-sessions";
@@ -244,6 +270,10 @@ function renderSidebar() {
       empty.textContent = "Sin conversaciones";
       sessionsEl.appendChild(empty);
     } else {
+      const sub = document.createElement("div");
+      sub.className = "subtitle-activas";
+      sub.textContent = "Activas";
+      sessionsEl.appendChild(sub);
       for (const s of projSessions) {
         sessionsEl.appendChild(renderSessionItem(s, w.path));
       }
@@ -300,7 +330,7 @@ function renderSidebar() {
 
 function renderSessionItem(s, wsPath) {
   const item = document.createElement("div");
-  item.className = "session-item project-session";
+  item.className = "session-item project-session" + (s.id === (window._activeSessionId || "") ? " active" : "");
   item.dataset.id = s.id;
   item.dataset.wsPath = String(wsPath || null);
 
