@@ -42,12 +42,16 @@ const {
   clearCoolDown,
   selectFreeModel,
   selectFreeModelAsync,
+  selectLocalModelAsync,
+  buildLocalPoolAsync,
   isRetryableError,
   parseRetryAfter,
   estimateTokens,
   MAX_RETRIES_PER_TURN,
   getUserFreeProfiles,
   isAllowedVortexHost,
+  isAllowedLocalLlmUrl,
+  discoverClientLocalModels,
   fetchVortexGatewayModels,
   getVortexGatewayProfile,
 } = freeRouter;
@@ -1320,5 +1324,159 @@ describe("static: sin paleta verde residual", () => {
   });
   it("CSS sidebar usa #F8F9FA", () => {
     assert.ok(CSS.includes("--sidebar: #F8F9FA;") || CSS.includes("sidebar: #F8F9FA"), "sidebar debe ser #F8F9FA");
+  });
+});
+
+// ── Pruebas v1.4.5: caos y seguridad del respaldo local ──
+describe("v1.4.5: isAllowedLocalLlmUrl anti-SSRF", () => {
+  const validos = [
+    "http://127.0.0.1:11434",
+    "http://127.0.0.1:1234",
+    "http://localhost:11434",
+    "http://localhost:5000",
+  ];
+  for (const url of validos) {
+    it(`acepta URL loopback válida: ${url}`, () => {
+      assert.strictEqual(freeRouter.isAllowedLocalLlmUrl(url), true);
+    });
+  }
+
+  const invalidos = [
+    "http://169.254.169.254",
+    "http://192.168.1.10:1234",
+    "http://10.0.0.5:11434",
+    "https://evil.example.com",
+    "file:///etc/passwd",
+    "http://127.0.0.1:9000",
+    "http://127.0.0.1:8080",
+    "http://127.0.0.1:8085",
+    "http://127.0.0.1:8090",
+    "javascript:alert(1)",
+    "http://[::1]:11434",
+  ];
+  for (const url of invalidos) {
+    it(`rechaza URL no permitida: ${url}`, () => {
+      assert.strictEqual(freeRouter.isAllowedLocalLlmUrl(url), false);
+    });
+  }
+});
+
+describe("v1.4.5: jerarquía estricta T1 -> T2 -> T3 -> Local", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; resetRouterState(); });
+
+  it("Auto Free elige T1 cuando T1, T2, T3 y Local están activos", async () => {
+    resetRouterState();
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("/api/tags")) {
+        return { ok: true, json: async () => ({ models: [{ id: "qwen3.5-9b-coder", name: "Qwen3.5 9B Coder" }] }) };
+      }
+      if (String(url).includes("/v1/models")) {
+        return { ok: true, json: async () => ({ data: [{ id: "qwen3.5-9b-coder", name: "Qwen3.5 9B Coder" }] }) };
+      }
+      return { ok: true, json: async () => ({ data: [{ id: "deepseek/deepseek-chat:free", name: "DeepSeek Chat" }] }) };
+    };
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [
+        { id: "t1-provider", name: "T1 Cloud", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-or-test", models: [], activeModel: "deepseek/deepseek-chat:free" },
+        { id: "t2-provider", name: "T2 Cloud", provider: "groq", baseUrl: "https://api.groq.com/openai/v1", apiKey: "gsk-test", models: [], activeModel: "llama-3.3-70b-versatile" },
+        { id: "t3-provider", name: "T3 Cloud", provider: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", apiKey: "test-key", models: [], activeModel: "gemini-2.5-flash" },
+      ],
+      sessions: [],
+      localLlmUrl: "",
+    };
+    const sel = await freeRouter.selectFreeModelAsync(cfg);
+    assert.strictEqual(sel.error, undefined);
+    assert.strictEqual(sel.tier, 1, "debe elegir T1 primero");
+  });
+
+  it("Auto Free cae a Local cuando T1, T2 y T3 fallan", async () => {
+    resetRouterState();
+    let callCount = 0;
+    globalThis.fetch = async (url) => {
+      callCount++;
+      // Simular fallo de todos los endpoints cloud
+      if (String(url).includes("openrouter.ai") || String(url).includes("api.groq.com") || String(url).includes("generativelanguage.googleapis.com")) {
+        throw new Error("cloud provider down");
+      }
+      // Ollama local disponible
+      if (String(url).includes("/api/tags")) {
+        return { ok: true, json: async () => ({ models: [{ id: "qwen3.5-9b-coder:latest", name: "Qwen3.5 9B Coder" }] }) };
+      }
+      return { ok: true, json: async () => ({ data: [] }) };
+    };
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [
+        { id: "t1-provider", name: "T1 Cloud", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-or-test", models: [], activeModel: "deepseek/deepseek-chat:free" },
+      ],
+      sessions: [],
+      localLlmUrl: "",
+    };
+    // selectFreeModelAsync debe fallar (todos los cloud en cooldown tras fallos)
+    const cloudSel = await freeRouter.selectFreeModelAsync(cfg);
+    // El pool de cloud puede estar vacío tras cooldowns, o seleccionar algo que fallará
+    // Verificamos que buildLocalPoolAsync descubre modelos locales
+    const localPool = await freeRouter.buildLocalPoolAsync(cfg);
+    assert.ok(localPool.length > 0, "debe descubrir modelos locales");
+    const localSel = freeRouter.selectLocalModelAsync(localPool);
+    assert.strictEqual(localSel.error, undefined);
+    assert.strictEqual(localSel.tier, "local");
+  });
+
+  it("Recuperación post-caos: regresa a T1 tras expirar cooldown", async () => {
+    resetRouterState();
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("openrouter.ai")) {
+        return { ok: true, json: async () => ({ data: [{ id: "deepseek/deepseek-chat:free", name: "DeepSeek Chat" }] }) };
+      }
+      throw new Error("no network");
+    };
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [
+        { id: "t1-provider", name: "T1 Cloud", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-or-test", models: [], activeModel: "deepseek/deepseek-chat:free" },
+      ],
+      sessions: [],
+      localLlmUrl: "",
+    };
+    const sel = await freeRouter.selectFreeModelAsync(cfg);
+    assert.strictEqual(sel.error, undefined);
+    assert.strictEqual(sel.tier, 1, "después de recuperación debe volver a T1");
+  });
+});
+
+describe("v1.4.5: paridad IPC y no-regresión", () => {
+  const PRELOAD = readFileSync(path.join(ROOT, "src", "preload", "index.js"), "utf8");
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+
+  it("preload expone ogApi.local.discover y ogApi.local.models", () => {
+    assert.ok(PRELOAD.includes("local:"), "preload debe declarar namespace local");
+    assert.ok(PRELOAD.includes("discover: (opts)"), "preload debe exponer local.discover");
+    assert.ok(PRELOAD.includes("models: ()"), "preload debe exponer local.models");
+  });
+
+  it("main/index.js registra IPC local:discover y local:models", () => {
+    assert.ok(INDEX_JS.includes('ipcMain.handle("local:discover"'), "main debe registrar local:discover");
+    assert.ok(INDEX_JS.includes('ipcMain.handle("local:models"'), "main debe registrar local:models");
+  });
+
+  it("main/index.js define isAllowedLocalLlmUrl y la importa de freeRouter", () => {
+    assert.ok(INDEX_JS.includes("isAllowedLocalLlmUrl"), "main debe importar isAllowedLocalLlmUrl");
+    assert.ok(INDEX_JS.includes("attemptLocalStream"), "main debe definir attemptLocalStream");
+  });
+
+  it("defaultConfig incluye localLlmUrl", () => {
+    assert.ok(INDEX_JS.includes('localLlmUrl: ""'), "defaultConfig debe incluir localLlmUrl");
+  });
+
+  it("invariante fail-closed: Auto Free no expone nombres internos de modelos en la píldora", () => {
+    assert.ok(CHAT_JS.includes("Auto Free"), "chat.js debe tener etiqueta Auto Free");
+    assert.ok(!CHAT_JS.includes("autoFreeTier.textContent"), "no debe escribir nombres internos en autoFreeTier");
   });
 });

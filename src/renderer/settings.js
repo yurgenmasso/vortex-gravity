@@ -903,16 +903,41 @@ async function renderAIProviders() {
 async function renderLocalModelServer() {
   const wrap = document.createElement("div");
   const h = document.createElement("h3");
-  h.textContent = "Servidor de Modelos Local";
+  h.textContent = "Servidor de Modelos Local (Respaldo)";
   wrap.appendChild(h);
-  addRow(wrap, "URL", (() => {
-    const d = document.createElement("div");
-    d.textContent = "http://127.0.0.1:11434 (loopback obligatorio)";
-    return d;
-  })(), "Ollama restringida estrictamente a loopback.");
+
+  const hint = document.createElement("div");
+  hint.className = "settings-hint";
+  hint.textContent = "Los modelos locales se usan ÚNICAMENTE como último recurso tras T1 → T2 → T3 (Vortex Gateway y proveedores cloud gratuitos). Solo loopback 127.0.0.1 / localhost, puertos no reservados de Vortex.";
+  wrap.appendChild(hint);
+
+  // URL de servidor local personalizado opcional
+  const urlRow = document.createElement("div");
+  urlRow.className = "settings-row";
+  const urlLabel = document.createElement("label");
+  urlLabel.className = "settings-label";
+  urlLabel.textContent = "Servidor local personalizado (opcional)";
+  urlRow.appendChild(urlLabel);
+  const urlInput = document.createElement("input");
+  urlInput.type = "text";
+  urlInput.className = "settings-input";
+  urlInput.placeholder = "http://127.0.0.1:11434";
+  urlInput.value = config && config.localLlmUrl ? config.localLlmUrl : "";
+  urlInput.addEventListener("input", (e) => {
+    config.localLlmUrl = e.target.value.trim();
+    save();
+  });
+  urlRow.appendChild(urlInput);
+  const urlHint = document.createElement("div");
+  urlHint.className = "settings-hint";
+  urlHint.textContent = "Ej: Bionic, Jan, llama.cpp local. Solo http:// en loopback. Se ignora si no supera la validación de seguridad.";
+  urlRow.appendChild(urlHint);
+  wrap.appendChild(urlRow);
+
   const list = document.createElement("div");
   list.className = "settings-env-list";
   wrap.appendChild(list);
+
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "btn btn-primary btn-sm";
@@ -920,41 +945,49 @@ async function renderLocalModelServer() {
   btn.addEventListener("click", async () => {
     list.innerHTML = "";
     const loading = document.createElement("div");
-    loading.textContent = "Consultando /api/tags...";
+    loading.textContent = "Descubriendo Ollama (11434), LM Studio (1234) y servidor personalizado...";
     list.appendChild(loading);
     try {
-      const res = await ogApi.ollama.listModels();
+      const res = await ogApi.local.discover({ customLocalUrl: config && config.localLlmUrl ? config.localLlmUrl : "" });
       list.innerHTML = "";
       if (res.ok && res.models && res.models.length) {
+        const note = document.createElement("div");
+        note.className = "settings-hint";
+        note.textContent = "Modelos detectados (último recurso tras T1→T2→T3):";
+        list.appendChild(note);
         for (const m of res.models) {
           const row = document.createElement("div");
           row.className = "settings-env-item";
           const name = document.createElement("span");
           name.className = "settings-env-name";
           name.textContent = m.name;
+          const prov = document.createElement("span");
+          prov.className = "settings-env-kind";
+          prov.textContent = m.provider;
           const sel = document.createElement("button");
           sel.type = "button";
           sel.className = "btn btn-ghost btn-sm";
-          sel.textContent = "Seleccionar para Auto Free";
+          sel.textContent = "Usar como respaldo local";
           sel.addEventListener("click", () => {
             settings.pythonEnv = m.id;
             save();
           });
           row.appendChild(name);
+          row.appendChild(prov);
           row.appendChild(sel);
           list.appendChild(row);
         }
       } else {
         const empty = document.createElement("div");
         empty.className = "settings-env-empty";
-        empty.textContent = "Ollama no alcanzable o sin modelos.";
+        empty.textContent = "No se detectaron modelos locales en loopback. Instala Ollama (11434) o LM Studio (1234), o configura una URL local válida.";
         list.appendChild(empty);
       }
     } catch (e) {
       list.innerHTML = "";
       const err = document.createElement("div");
       err.className = "settings-env-empty";
-      err.textContent = "Error al consultar Ollama.";
+      err.textContent = "Error al descubrir modelos locales.";
       list.appendChild(err);
     }
   });

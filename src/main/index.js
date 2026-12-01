@@ -6,7 +6,7 @@ const { URL } = require("node:url");
 
 const { TOOLS, MAX_ITERATIONS, executeTool, xmlFallbackSystemPrompt, resolveSafe } = require("./agent");
 const freeRouter = require("./freeRouter");
-const { isAllowedHost, isAllowedVortexHost, getVortexGatewayProfile } = freeRouter;
+const { isAllowedHost, isAllowedVortexHost, isAllowedLocalLlmUrl, getVortexGatewayProfile, buildLocalPoolAsync, selectLocalModelAsync } = freeRouter;
 
 // URL por defecto del Vortex Gateway (Auto Free cero-config): túnel HTTPS central.
 const DEFAULT_VORTEX_GATEWAY_URL = "https://gateway.vortexcore.space";
@@ -161,6 +161,7 @@ function defaultConfig() {
       partnerKeyEncrypted: "",
       connectedAt: 0,
     },
+    localLlmUrl: "",
   };
 }
 
@@ -602,13 +603,10 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
 
   if (useFree) {
     let lastErr = null;
+    // Fase 1: Cloud (T1 -> T2 -> T3 + Vortex Gateway)
     for (let attempt = 0; attempt < freeRouter.MAX_RETRIES_PER_TURN; attempt++) {
       const sel = await freeRouter.selectFreeModelAsync(cfg);
-      if (sel.error) {
-        sender.send("chat:error", id, "No hay proveedor gratuito configurado. Agrega una llave de OpenRouter, Groq o Gemini en Configuración, o instala Ollama localmente.");
-        streams.delete(id);
-        return { ok: false, error: "NO_FREE_PROVIDER_CONFIGURED" };
-      }
+      if (sel.error) break;
       resolvedModel = sel.model.id;
       baseUrl = sel.model.baseUrl;
       apiKey = sel.model.apiKey || sel.model.partnerKey || "";
@@ -631,7 +629,22 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
         continue;
       }
     }
-    sender.send("chat:error", id, `Todos los modelos gratuitos fallaron (${freeRouter.MAX_RETRIES_PER_TURN} intentos): ${lastErr}`);
+    // Fase 2: Local (último recurso tras agotar T1->T2->T3 cloud)
+    try {
+      const localPool = await freeRouter.buildLocalPoolAsync(cfg);
+      const localSel = freeRouter.selectLocalModelAsync(localPool);
+      if (!localSel.error) {
+        resolvedModel = localSel.model.modelId || localSel.model.id;
+        baseUrl = localSel.model.baseUrl;
+        apiKey = localSel.model.apiKey || "";
+        const result = await attemptLocalStream(sender, id, resolvedModel, baseUrl, apiKey, messages, controller, localSel.model);
+        if (result.ok) return { ok: true };
+        lastErr = result.error;
+      }
+    } catch (e) {
+      lastErr = e.message;
+    }
+    sender.send("chat:error", id, `Todos los modelos gratuitos fallaron (${freeRouter.MAX_RETRIES_PER_TURN} intentos cloud + local): ${lastErr}`);
     streams.delete(id);
     return { ok: false, error: lastErr || "Todos los modelos fallaron" };
   } else {
@@ -855,6 +868,98 @@ async function attemptVortexStream(sender, id, model, baseUrl, apiKey, messages,
       }
     }
     sender.send("chat:end", id, false);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
+  }
+}
+
+async function attemptLocalStream(sender, id, model, baseUrl, apiKey, messages, controller, modelMeta) {
+  const localProvider = modelMeta && modelMeta.localProvider ? modelMeta.localProvider : "ollama";
+  const chatBase = baseUrl || "http://127.0.0.1:11434/v1";
+  let url;
+  try {
+    if (localProvider === "ollama") {
+      url = new URL("/api/chat", chatBase.replace(/\/v1$/, "")).toString();
+    } else {
+      url = new URL("/chat/completions", chatBase).toString();
+    }
+  } catch (_) {
+    return { ok: false, error: "URL de servidor local no válida", retryable: false };
+  }
+  if (!isAllowedLocalLlmUrl(url)) {
+    return { ok: false, error: "Servidor local no permitido (anti-SSRF loopback)", retryable: false };
+  }
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "text/event-stream",
+    "Cache-Control": "no-cache",
+  };
+  const body = localProvider === "ollama"
+    ? { model: modelMeta && modelMeta.modelId ? modelMeta.modelId : model, messages, stream: true }
+    : buildBody(model, messages, apiKey);
+
+  let res;
+  try {
+    res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal, redirect: "error" });
+  } catch (e) {
+    return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
+  }
+  if (!res.ok) {
+    const txt = await res.text();
+    const retryable = freeRouter.isRetryableError(res.status);
+    let retryAfterMs = null;
+    if (retryable) {
+      retryAfterMs = freeRouter.parseRetryAfter(res.headers.raw ? res.headers.raw() : res.headers);
+    }
+    return { ok: false, error: `HTTP ${res.status}: ${txt}`, retryable, retryAfterMs };
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    while (true) {
+      if (controller.signal.aborted) { return { ok: true, aborted: true }; }
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        if (controller.signal.aborted) { return { ok: true, aborted: true }; }
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("data:")) continue;
+        const payload = trimmed.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        try {
+          const json = JSON.parse(payload);
+          let content = "";
+          let role = "";
+          if (localProvider === "ollama") {
+            const msg = json.message || {};
+            content = msg.content || "";
+            role = msg.role || "";
+            if (json.done === true) {
+              sender.send("chat:end", id, false);
+              return { ok: true };
+            }
+          } else {
+            const choice = json.choices && json.choices[0];
+            const delta = choice && choice.delta ? choice.delta : {};
+            content = delta.content || "";
+            role = delta.role || "";
+          }
+          if (content || role) {
+            sender.send("chat:chunk", id, { content, role, done: false });
+          }
+        } catch (_) {}
+      }
+    }
+    if (localProvider !== "ollama") {
+      sender.send("chat:end", id, false);
+    }
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
@@ -1537,6 +1642,26 @@ ipcMain.handle("billing:openProvider", async (_, providerId) => {
     }
     await shell.openExternal(official);
     return { ok: true, url: official };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+// ---------- IPC: local LLM discovery ----------
+ipcMain.handle("local:discover", async (_, { customLocalUrl } = {}) => {
+  try {
+    const models = await freeRouter.discoverClientLocalModels(customLocalUrl || "");
+    return { ok: true, models: models.map((m) => ({ id: m.modelId || m.id, name: m.name, provider: m.localProvider || m.provider, baseUrl: m.baseUrl })) };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle("local:models", async (_) => {
+  try {
+    const cfg = readConfig();
+    const pool = await freeRouter.buildLocalPoolAsync(cfg);
+    return { ok: true, models: pool.map((m) => ({ id: m.modelId || m.id, name: m.name, provider: m.localProvider || m.provider, baseUrl: m.baseUrl, tier: m.tier })) };
   } catch (e) {
     return { ok: false, error: e.message };
   }

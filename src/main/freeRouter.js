@@ -10,9 +10,12 @@ const GROQ_MODELS_URL = "https://api.groq.com/openai/v1/models";
 const GEMINI_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 const OLLAMA_TAGS_URL = "http://127.0.0.1:11434/api/tags";
 
-const VORTEX_GATEWAY_DEFAULT_URL = "http://127.0.0.1:9000";
-// Nombre canónico del respaldo cero-config (alias del default anterior).
-const DEFAULT_VORTEX_GATEWAY_URL = VORTEX_GATEWAY_DEFAULT_URL;
+// Gateway local en el mismo equipo (candidato 2 de la cascada).
+const LOCAL_VORTEX_GATEWAY_URL = "http://127.0.0.1:9000";
+// Compat: alias histórico del default local.
+const VORTEX_GATEWAY_DEFAULT_URL = LOCAL_VORTEX_GATEWAY_URL;
+// Respaldo cero-config: túnel HTTPS del Gateway central (candidato 3 de la cascada).
+const DEFAULT_VORTEX_GATEWAY_URL = "https://gateway.vortexcore.space";
 
 const VORTEX_GATEWAY_ALLOWED_HOSTS = new Set([
   "127.0.0.1",
@@ -43,6 +46,34 @@ function isAllowedVortexHost(url) {
 const CACHE_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_COOLDOWN_MS = 5 * 60 * 1000;
 const MAX_RETRIES_PER_TURN = 4;
+
+// Puertos reservados de Vortex: nunca se sondea durante autodescubrimiento local.
+const LOCAL_LLM_RESERVED_PORTS = new Set([8000, 8080, 8085, 8090, 9000]);
+const LOCAL_LLM_TIMEOUT_MS = 1500;
+
+const LOCAL_LLM_ENDPOINTS = [
+  { name: "ollama", tagsUrl: "http://127.0.0.1:11434/api/tags", chatBaseUrl: "http://127.0.0.1:11434/v1" },
+  { name: "lmstudio", tagsUrl: "http://127.0.0.1:1234/v1/models", chatBaseUrl: "http://127.0.0.1:1234/v1" },
+];
+
+const LOCAL_CODE_KEYWORDS = ["coder", "qwen3.5", "qwen3", "qwen2.5-coder", "deepseek-coder", "codellama", "9b", "14b", "32b"];
+const LOCAL_LOW_CAP_KEYWORDS = ["1b", "3b"];
+
+function isAllowedLocalLlmUrl(url) {
+  try {
+    const u = new URL(String(url));
+    if (u.protocol !== "http:") return false;
+    if (u.username || u.password) return false;
+    const host = u.hostname;
+    if (host !== "127.0.0.1" && host !== "localhost") return false;
+    const port = parseInt(u.port, 10);
+    if (!Number.isFinite(port) || port < 1 || port > 65535) return false;
+    if (LOCAL_LLM_RESERVED_PORTS.has(port)) return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
 // Lista blanca estricta de hosts permitidos para fuentes gratuitas ($0)
 const ALLOWED_HOSTS = new Set([
@@ -81,7 +112,7 @@ const CURATED_FREE = [
   { id: "microsoft/phi-3-mini-128k-instruct:free", name: "Phi-3 Mini", tier: 3 },
 ];
 
-const TIER1_KEYWORDS = ["deepseek", "qwen-2.5-coder", "qwen3", "llama-3.3-70b", "gemini-2.5", "gemini-2.0", "gemma-3-27b", "mistral-large", "codestral"];
+const TIER1_KEYWORDS = ["deepseek", "qwen-2.5-coder", "qwen3", "qwen3.5", "llama-3.3-70b", "gemini-2.5", "gemini-2.0", "gemma-3-27b", "mistral-large", "codestral", "nemotron", "ernie-5.5"];
 const TIER2_KEYWORDS = ["32b", "24b", "14b", "flash", "mixtral", "sonnet"];
 const TIER3_KEYWORDS = ["8b", "7b", "9b", "mini", "lite", "nano", "3b"];
 
@@ -201,13 +232,83 @@ function getVortexGatewayProfile(cfg) {
   const vg = (cfg && cfg.vortexGateway) || {};
   const rawUrl = String(vg.serverUrl || vg.url || "").trim();
   // Respaldo automático cero-config: nunca se exige configuración previa.
-  const serverUrl = rawUrl || DEFAULT_VORTEX_GATEWAY_URL;
+  const serverUrl = rawUrl || LOCAL_VORTEX_GATEWAY_URL;
   if (!isAllowedVortexHost(serverUrl)) return null;
   return {
     serverUrl,
     partnerKey: vg.partnerKey || "",
     connectedAt: vg.connectedAt || 0,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Resolución en cascada del Vortex Gateway (Auto Free cero-config)
+// Orden: 1) URL guardada válida, 2) http://127.0.0.1:9000, 3) túnel HTTPS central.
+// Cada candidato se prueba con timeout corto (3s) y redirect:'error'.
+// ---------------------------------------------------------------------------
+
+const VORTEX_RESOLVE_TTL_MS = 5 * 60 * 1000;
+const VORTEX_PROBE_TIMEOUT_MS = 3000;
+let activeVortex = null; // { url, at }
+
+function resetVortexResolution() {
+  activeVortex = null;
+}
+
+function vortexGatewayCandidates(cfg) {
+  const list = [];
+  const seen = new Set();
+  const push = (u) => {
+    const s = String(u || "").trim();
+    if (s && !seen.has(s) && isAllowedVortexHost(s)) {
+      seen.add(s);
+      list.push(s);
+    }
+  };
+  const vg = (cfg && cfg.vortexGateway) || {};
+  push(vg.url || vg.serverUrl);
+  push(LOCAL_VORTEX_GATEWAY_URL);
+  push(DEFAULT_VORTEX_GATEWAY_URL);
+  return list;
+}
+
+async function probeVortexGateway(url) {
+  let probeUrl;
+  try {
+    probeUrl = new URL("/gateway/ai/v1/models", url).toString();
+  } catch (_) {
+    return false;
+  }
+  if (!isAllowedVortexHost(probeUrl)) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), VORTEX_PROBE_TIMEOUT_MS);
+  try {
+    const res = await fetch(probeUrl, {
+      headers: { Accept: "application/json" },
+      redirect: "error",
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    return !!res && res.ok === true;
+  } catch (_) {
+    clearTimeout(timer);
+    return false;
+  }
+}
+
+async function resolveVortexGateway(cfg) {
+  const partnerKey = ((cfg && cfg.vortexGateway) || {}).partnerKey || "";
+  if (activeVortex && (Date.now() - activeVortex.at) < VORTEX_RESOLVE_TTL_MS) {
+    return { url: activeVortex.url, partnerKey };
+  }
+  for (const url of vortexGatewayCandidates(cfg)) {
+    if (await probeVortexGateway(url)) {
+      activeVortex = { url, at: Date.now() };
+      return { url, partnerKey };
+    }
+  }
+  activeVortex = null;
+  return null;
 }
 
 function getUserFreeProfiles(cfg) {
@@ -243,6 +344,101 @@ function getUserFreeProfiles(cfg) {
     });
   }
   return profiles;
+}
+
+function localModelScore(modelId) {
+  let score = 0;
+  const lower = String(modelId || "").toLowerCase();
+  for (const kw of LOCAL_CODE_KEYWORDS) {
+    if (lower.includes(kw)) score += 10;
+  }
+  for (const kw of LOCAL_LOW_CAP_KEYWORDS) {
+    if (lower.includes(kw)) score -= 10;
+  }
+  return score;
+}
+
+function sortLocalModels(models) {
+  return models.slice().sort((a, b) => localModelScore(b.modelId || b.id || "") - localModelScore(a.modelId || a.id || ""));
+}
+
+async function fetchLocalModelsFromUrl(tagsUrl, chatBaseUrl, provider) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), LOCAL_LLM_TIMEOUT_MS);
+    const res = await fetch(tagsUrl, { headers: { Accept: "application/json" }, signal: controller.signal, redirect: "error" });
+    clearTimeout(timer);
+    if (!res.ok) return [];
+    const data = await res.json();
+    const models = data.models || data.data || [];
+    return models.map((m) => {
+      const id = m.id || m.name || "";
+      if (!id) return null;
+      return {
+        id: `local::${provider}::${id}`,
+        name: m.name || id,
+        provider: "local",
+        baseUrl: chatBaseUrl,
+        apiKey: "",
+        modelId: id,
+        tier: "local",
+        source: "local",
+        localProvider: provider,
+      };
+    }).filter(Boolean);
+  } catch (_) {
+    return [];
+  }
+}
+
+async function discoverClientLocalModels(customLocalUrl) {
+  const results = [];
+  // Ollama (puerto 11434)
+  results.push(...(await fetchLocalModelsFromUrl(LOCAL_LLM_ENDPOINTS[0].tagsUrl, LOCAL_LLM_ENDPOINTS[0].chatBaseUrl, "ollama")));
+  // LM Studio / OpenAI local estándar (puerto 1234)
+  results.push(...(await fetchLocalModelsFromUrl(LOCAL_LLM_ENDPOINTS[1].tagsUrl, LOCAL_LLM_ENDPOINTS[1].chatBaseUrl, "lmstudio")));
+  // Servidor local personalizado opcional (solo loopback válido)
+  if (customLocalUrl && isAllowedLocalLlmUrl(customLocalUrl)) {
+    try {
+      const u = new URL(customLocalUrl);
+      const base = u.pathname.endsWith("/") ? customLocalUrl : `${customLocalUrl}/`;
+      results.push(...(await fetchLocalModelsFromUrl(`${base}v1/models`, `${base}v1`, "custom")));
+    } catch (_) {}
+  }
+  return sortLocalModels(results);
+}
+
+async function buildLocalPoolAsync(cfg) {
+  const pool = [];
+  const add = (entry) => {
+    if (entry && entry.modelId && isCooledDown(entry.id)) {
+      pool.push(entry);
+    }
+  };
+  // Siempre intentar Ollama y LM Studio por defecto (cero-config)
+  const defaults = await discoverClientLocalModels("");
+  for (const m of defaults) {
+    add({ ...m, source: "local-default" });
+  }
+  // Servidor local personalizado configurado por el usuario
+  if (cfg && cfg.localLlmUrl && isAllowedLocalLlmUrl(cfg.localLlmUrl)) {
+    try {
+      const u = new URL(cfg.localLlmUrl);
+      const base = u.pathname.endsWith("/") ? cfg.localLlmUrl : `${cfg.localLlmUrl}/`;
+      const custom = await discoverClientLocalModels(cfg.localLlmUrl);
+      for (const m of custom) {
+        add({ ...m, source: "local-custom" });
+      }
+    } catch (_) {}
+  }
+  return pool;
+}
+
+function selectLocalModelAsync(pool) {
+  if (pool.length === 0) return { error: "NO_LOCAL_MODEL_AVAILABLE" };
+  const sorted = sortLocalModels(pool);
+  const sel = sorted[0];
+  return { model: sel, tier: "local", reason: "local" };
 }
 
 function isCooledDown(modelId) {
@@ -327,7 +523,7 @@ async function buildPoolAsync(cfg) {
     }
   }
 
-  // Ollama local (sin llave externa)
+  // Ollama local (sin llave externa) - mantenido en pool cloud para compatibilidad; selectFreeModelAsync lo excluye
   const ollama = (cfg.models || []).find((m) => m.provider === "ollama");
   if (ollama) {
     try {
@@ -341,17 +537,17 @@ async function buildPoolAsync(cfg) {
     if (ollama.activeModel) add({ id: ollama.id, name: ollama.name || "Ollama (local)", provider: "ollama", baseUrl: ollama.baseUrl, apiKey: "", modelId: ollama.activeModel, tier: classifyTier(ollama.activeModel), source: "ollama" });
   }
 
-  // Vortex Gateway: malla autónoma con prioridad $0.00 (cero-config, sin llave requerida)
-  const vg = getVortexGatewayProfile(cfg);
+  // Vortex Gateway: malla autónoma con prioridad $0.00 (cero-config, cascada resiliente)
+  const vg = await resolveVortexGateway(cfg);
   if (vg) {
     try {
-      const models = await fetchVortexGatewayModels(vg.serverUrl, vg.partnerKey);
+      const models = await fetchVortexGatewayModels(vg.url, vg.partnerKey);
       for (const m of models) {
         add({
           id: `vortex_gateway::${m.id}`,
           name: m.name || m.id,
           provider: "vortex_gateway",
-          baseUrl: vg.serverUrl,
+          baseUrl: vg.url,
           partnerKey: vg.partnerKey,
           modelId: m.id,
           tier: m.tier,
@@ -376,34 +572,41 @@ function selectFreeModel(cfg) {
     return { error: "NO_FREE_PROVIDER_CONFIGURED" };
   }
   for (const tier of [1, 2, 3]) {
-    const candidates = pool.filter((m) => m.tier === tier);
+    const candidates = pool.filter((m) => m.tier === tier && m.provider !== "local");
     if (candidates.length === 0) continue;
-    const sel = candidates[Math.floor(Math.random() * candidates.length)];
+    const sorted = candidates.sort((a, b) => localModelScore(b.modelId || b.id || "") - localModelScore(a.modelId || a.id || ""));
+    const sel = sorted[Math.floor(Math.random() * Math.min(sorted.length, 3))];
     return { model: sel, tier, reason: `tier-${tier}` };
   }
   return { error: "NO_FREE_PROVIDER_CONFIGURED" };
 }
 
 /**
- * Selección asíncrona de modelo gratuito con prioridad Vortex Gateway.
- * Vortex Gateway (malla autónoma) se intenta primero; si no está disponible,
- * se degrada a T1 -> T2 -> T3 (OpenRouter, Groq, Gemini, Ollama).
+ * Selección asíncrona de modelo gratuito con prioridad Vortex Gateway -> T1 -> T2 -> T3.
+ * Modelos locales (provider "local" / "ollama") NO se consideran aquí: son último recurso
+ * manejado por selectLocalModelAsync tras agotar todos los tiers cloud.
  */
 async function selectFreeModelAsync(cfg) {
   const pool = await buildPoolAsync(cfg);
   if (pool.length === 0) {
     return { error: "NO_FREE_PROVIDER_CONFIGURED" };
   }
+  // Solo candidatos cloud (excluye proveedores locales)
+  const cloudPool = pool.filter((m) => m.provider !== "local" && m.provider !== "ollama");
+  if (cloudPool.length === 0) {
+    return { error: "NO_FREE_PROVIDER_CONFIGURED" };
+  }
   // Prioridad 1: Vortex Gateway (autónoma)
-  const vortex = pool.find((m) => m.provider === "vortex_gateway" && isCooledDown(m.id));
+  const vortex = cloudPool.find((m) => m.provider === "vortex_gateway" && isCooledDown(m.id));
   if (vortex) {
     return { model: vortex, tier: vortex.tier, reason: "vortex_gateway" };
   }
-  // Prioridad 2: T1 -> T2 -> T3
+  // Prioridad 2: T1 -> T2 -> T3 (ordenados por prioridad de código/capacidad dentro de cada tier)
   for (const tier of [1, 2, 3]) {
-    const candidates = pool.filter((m) => m.tier === tier);
+    const candidates = cloudPool.filter((m) => m.tier === tier);
     if (candidates.length === 0) continue;
-    const sel = candidates[Math.floor(Math.random() * candidates.length)];
+    const sorted = candidates.sort((a, b) => localModelScore(b.modelId || b.id || "") - localModelScore(a.modelId || a.id || ""));
+    const sel = sorted[Math.floor(Math.random() * Math.min(sorted.length, 3))];
     return { model: sel, tier, reason: `tier-${tier}` };
   }
   return { error: "NO_FREE_PROVIDER_CONFIGURED" };
@@ -438,10 +641,13 @@ module.exports = {
   OLLAMA_TAGS_URL,
   VORTEX_GATEWAY_DEFAULT_URL,
   DEFAULT_VORTEX_GATEWAY_URL,
+  LOCAL_VORTEX_GATEWAY_URL,
   VORTEX_GATEWAY_ALLOWED_HOSTS,
   ALLOWED_HOSTS,
   isAllowedHost,
   isAllowedVortexHost,
+  isAllowedLocalLlmUrl,
+  discoverClientLocalModels,
   classifyTier,
   isFreeModel,
   fetchOpenRouterModels,
@@ -451,13 +657,19 @@ module.exports = {
   fetchVortexGatewayModels,
   getUserFreeProfiles,
   getVortexGatewayProfile,
+  resolveVortexGateway,
+  vortexGatewayCandidates,
+  probeVortexGateway,
+  resetVortexResolution,
   buildPool,
   buildPoolAsync,
+  buildLocalPoolAsync,
   isCooledDown,
   markCoolDown,
   clearCoolDown,
   selectFreeModel,
   selectFreeModelAsync,
+  selectLocalModelAsync,
   isRetryableError,
   parseRetryAfter,
   estimateTokens,

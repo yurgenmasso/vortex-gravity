@@ -29,12 +29,15 @@ const {
   clearCoolDown,
   selectFreeModel,
   selectFreeModelAsync,
+  selectLocalModelAsync,
+  buildLocalPoolAsync,
   isRetryableError,
   parseRetryAfter,
   estimateTokens,
   MAX_RETRIES_PER_TURN,
   getUserFreeProfiles,
   isAllowedVortexHost,
+  isAllowedLocalLlmUrl,
 } = freeRouter;
 const coolDown = freeRouter.coolDown;
 
@@ -515,6 +518,89 @@ describe("estrés v1.4.4: billing.openProvider lista blanca estricta", () => {
     assert.ok(!billingSection.includes("innerHTML"), "modal no debe usar innerHTML");
     assert.ok(billingSection.includes("document.createElement"), "debe usar document.createElement");
     assert.ok(billingSection.includes("textContent"), "debe usar textContent");
+  });
+});
+
+// ── Pruebas v1.4.5: caos y seguridad del respaldo local (estrés) ──
+describe("estrés v1.4.5: isAllowedLocalLlmUrl anti-SSRF", () => {
+  const validos = ["http://127.0.0.1:11434", "http://127.0.0.1:1234", "http://localhost:11434", "http://localhost:5000"];
+  for (const url of validos) {
+    it(`acepta loopback válido: ${url}`, () => {
+      assert.strictEqual(freeRouter.isAllowedLocalLlmUrl(url), true);
+    });
+  }
+
+  const invalidos = [
+    "http://169.254.169.254",
+    "http://192.168.1.10:1234",
+    "http://10.0.0.5:11434",
+    "https://evil.example.com",
+    "file:///etc/passwd",
+    "http://127.0.0.1:9000",
+    "http://127.0.0.1:8080",
+    "http://127.0.0.1:8085",
+    "http://127.0.0.1:8090",
+    "javascript:alert(1)",
+    "http://[::1]:11434",
+  ];
+  for (const url of invalidos) {
+    it(`rechaza URL no permitida: ${url}`, () => {
+      assert.strictEqual(freeRouter.isAllowedLocalLlmUrl(url), false);
+    });
+  }
+});
+
+describe("estrés v1.4.5: jerarquía T1->T2->T3->Local y recuperación", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = realFetch; resetRouterState(); });
+
+  it("caída total de cloud -> cae a Local sin error fatal", async () => {
+    resetRouterState();
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("openrouter.ai") || String(url).includes("api.groq.com") || String(url).includes("generativelanguage.googleapis.com")) {
+        throw new Error("cloud down");
+      }
+      if (String(url).includes("/api/tags")) {
+        return { ok: true, json: async () => ({ models: [{ id: "qwen3.5-9b-coder:latest", name: "Qwen3.5 9B Coder" }] }) };
+      }
+      return { ok: true, json: async () => ({ data: [] }) };
+    };
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [
+        { id: "t1-provider", name: "T1 Cloud", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-or-test", models: [], activeModel: "deepseek/deepseek-chat:free" },
+      ],
+      sessions: [],
+      localLlmUrl: "",
+    };
+    const localPool = await freeRouter.buildLocalPoolAsync(cfg);
+    assert.ok(localPool.length > 0, "debe descubrir modelos locales");
+    const localSel = freeRouter.selectLocalModelAsync(localPool);
+    assert.strictEqual(localSel.error, undefined);
+    assert.strictEqual(localSel.tier, "local");
+  });
+
+  it("regresa a T1 tras expirar cooldown (recuperación post-caos)", async () => {
+    resetRouterState();
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("openrouter.ai")) {
+        return { ok: true, json: async () => ({ data: [{ id: "deepseek/deepseek-chat:free", name: "DeepSeek Chat" }] }) };
+      }
+      throw new Error("no network");
+    };
+    const cfg = {
+      theme: "claro",
+      activeModelId: null,
+      models: [
+        { id: "t1-provider", name: "T1 Cloud", provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", apiKey: "sk-or-test", models: [], activeModel: "deepseek/deepseek-chat:free" },
+      ],
+      sessions: [],
+      localLlmUrl: "",
+    };
+    const sel = await freeRouter.selectFreeModelAsync(cfg);
+    assert.strictEqual(sel.error, undefined);
+    assert.strictEqual(sel.tier, 1, "debe volver a T1 tras recuperación");
   });
 });
 
