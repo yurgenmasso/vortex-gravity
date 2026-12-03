@@ -266,3 +266,11 @@ node node_modules/electron/install.js
 - **Pruebas:** 18 nuevas pruebas (registro inmutable, rechazo de modos, enforcement de herramientas por modo, vortexGateway primacy en agente, rotaciÃ³n 401/403, UI con 6 modos). Suite completa: 287/287 PASS, 0 fallos.
 - **VersiÃ³n:** `package.json` â†’ `1.4.8`.
 
+
+## v1.4.8
+- 6 modos agénticos (Code, Architect, Plan, Debug, Orchestrator, Ask) con AGENT_MODES Object.freeze y menor privilegio en src/main/agent.js.
+- Paso 0 vortexGateway en chat:agent y chat:stream (auto_free, max_tokens <= 2048 sin partnerKey, failover BYOK con rotación 401/403 y respaldo Local).
+- Sanitización de mensajes sin 422 extra_forbidden.
+- Indicador de actividad en vivo y botón Copiar visible.
+- Controles de actualización en segundo y primer plano.
+- 293 + 84 = 377 pruebas en verde.

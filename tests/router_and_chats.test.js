@@ -4,6 +4,7 @@
 
 import assert from "node:assert";
 import { describe, it, afterEach } from "node:test";
+import { createRequire } from "node:module";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import path from "node:path";
 
@@ -326,8 +327,23 @@ describe("chat: operaciones de sesión (create, rename, export, delete)", () => 
   it("confirmación de eliminación requiere ID válido", () => {
     assert.throws(() => {
       if (!null) throw new Error("ID requerido");
-    });
+describe("update banner controls", () => {
+  it("renderer uses createElement textContent for update actions (no innerHTML)", () => {
+    const APP_JS = readFileSync(path.join(ROOT, "src", "renderer", "app.js"), "utf8");
+    const HTML = readFileSync(path.join(ROOT, "src", "renderer", "index.html"), "utf8");
+    assert.ok(APP_JS.includes("updateBgBtn"), "debe existir botón segundo plano");
+    assert.ok(APP_JS.includes("updateFgBtn"), "debe existir botón primer plano");
+    assert.ok(!APP_JS.includes("innerHTML"), "app.js no debe usar innerHTML en banner");
+    assert.ok(HTML.includes('id="update-bg"'), "html segundo plano");
+    assert.ok(HTML.includes('id="update-fg"'), "html primer plano");
   });
+  it("css avoids clipping update buttons", () => {
+    const CSS = readFileSync(path.join(ROOT, "src", "renderer", "styles.css"), "utf8");
+    assert.ok(CSS.includes("flex-wrap: wrap") || CSS.includes("flex-shrink: 0"), "css debe evitar recorte");
+    assert.ok(CSS.includes("min-width: 0") || CSS.includes("flex-shrink: 0"), "css min-width/flex-shrink");
+  });
+});
+});
 });
 
 describe("freeRouter: clasificación por nombre real del modelo", () => {
@@ -496,7 +512,8 @@ describe("preload: verificación estática de canales ogApi", () => {
 });
 
 // ── Import del helper de rutas seguras (agent.js) ──
-const agent = await import("../src/main/agent.js");
+const require = createRequire(import.meta.url);
+const agent = require("../src/main/agent.js");
 const { resolveSafe } = agent;
 
 describe("security: anti-path traversal (resolveSafe)", () => {
@@ -1737,7 +1754,8 @@ describe("v1.4.8: motor de agente Auto Free (vortexGateway primero + rotación 4
 
   it("chat:agent usa systemPromptForMode en lugar de xmlFallbackSystemPrompt", () => {
     assert.ok(!INDEX_JS.includes("xmlFallbackSystemPrompt"), "chat:agent no debe usar xmlFallbackSystemPrompt");
-    assert.ok(INDEX_JS.includes("systemPromptForMode(session.mode)"), "chat:agent debe usar systemPromptForMode");
+    assert.ok(/systemPromptForMode\(session\.mode/.test(INDEX_JS), "chat:agent debe usar systemPromptForMode");
+    assert.ok(/systemPromptForMode\("code"/.test(INDEX_JS), "chat:agent:approve debe usar systemPromptForMode");
   });
 
   it("chat.js menú de modos incluye Architect y Orchestrator", () => {
@@ -1748,4 +1766,729 @@ describe("v1.4.8: motor de agente Auto Free (vortexGateway primero + rotación 4
     const modes = CHAT_JS.match(/key:\s*"(Code|Architect|Plan|Debug|Orchestrator|Ask)"/g) || [];
     assert.strictEqual(modes.length, 6, "debe haber exactamente 6 modos en el menú");
   });
+});
+
+describe("v1.4.9: autoApprove y herramientas de solo lectura", () => {
+  const { isReadOnlyTool, READ_ONLY_TOOLS, executeTool, resolveSafe } = agentModule;
+  const WS = path.join(ROOT, "tests");
+
+  it("isReadOnlyTool identifica list_files, read_file, search_in_files", () => {
+    assert.strictEqual(isReadOnlyTool("list_files"), true);
+    assert.strictEqual(isReadOnlyTool("read_file"), true);
+    assert.strictEqual(isReadOnlyTool("search_in_files"), true);
+    assert.strictEqual(isReadOnlyTool("write_file"), false);
+    assert.strictEqual(isReadOnlyTool("delete_file"), false);
+    assert.strictEqual(isReadOnlyTool("run_command"), false);
+  });
+
+  it("READ_ONLY_TOOLS es inmutable", () => {
+    assert.ok(Object.isFrozen(READ_ONLY_TOOLS));
+    assert.strictEqual(READ_ONLY_TOOLS.length, 3);
+  });
+
+  it("autoApprove true: list_files se ejecuta sin aprobación manual (no bloquea)", () => {
+    const result = executeTool("list_files", { path: "." }, WS, "code");
+    assert.strictEqual(result.ok, true);
+    assert.ok(Array.isArray(result.entries));
+  });
+
+  it("chat.js envía autoApprove en el payload", () => {
+    const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+    assert.ok(CHAT_JS.includes("autoApprove:"), "chat.js debe enviar autoApprove en payload");
+    assert.ok(CHAT_JS.includes('state.approvalMode === "auto"'), "autoApprove debe derivar de approvalMode");
+  });
+
+  it("chat:agent usa session.autoApprove para decidir aprobación", () => {
+    const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+    assert.ok(INDEX_JS.includes("session.autoApprove"), "chat:agent debe usar session.autoApprove");
+    assert.ok(INDEX_JS.includes("!session.autoApprove && !isReadOnlyTool"), "no debe pedir aprobación para read-only en autoApprove");
+    assert.ok(INDEX_JS.includes("needsApproval"), "debe calcular needsApproval");
+  });
+});
+
+describe("v1.4.9: fail-closed sin proyecto (workspace null/vacío)", () => {
+  const { executeTool, resolveSafe } = agentModule;
+
+  it("resolveSafe con workspace null retorna error controlado", () => {
+    const result = resolveSafe(null, ".");
+    assert.strictEqual(result.ok, false);
+    assert.ok(result.error && result.error.includes("No hay carpeta de proyecto"));
+  });
+
+  it("resolveSafe con workspace vacío retorna error controlado", () => {
+    const result = resolveSafe("", ".");
+    assert.strictEqual(result.ok, false);
+    assert.ok(result.error && result.error.includes("No hay carpeta de proyecto"));
+  });
+
+  it("executeTool con workspace null no accede a process.cwd() y retorna error", () => {
+    const cwd = process.cwd();
+    const result = executeTool("list_files", { path: "." }, null, "code");
+    assert.strictEqual(result.ok, false);
+    assert.ok(result.error && result.error.includes("No hay carpeta de proyecto"));
+    assert.strictEqual(process.cwd(), cwd, "process.cwd() no debe cambiar");
+  });
+
+  it("executeTool con workspace undefined retorna error fail-closed", () => {
+    const result = executeTool("read_file", { path: "test.js" }, undefined, "code");
+    assert.strictEqual(result.ok, false);
+    assert.ok(result.error && result.error.includes("No hay carpeta de proyecto"));
+  });
+});
+
+describe("v1.4.9: filtrado de TOOL_CALL y cierre garantizado del bucle", () => {
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+
+  it("main/index.js define stripToolCallBlocks", () => {
+    assert.ok(INDEX_JS.includes("function stripToolCallBlocks"), "debe definir stripToolCallBlocks");
+    assert.ok(INDEX_JS.includes("TOOL_CALL"), "stripToolCallBlocks debe filtrar TOOL_CALL");
+  });
+
+  it("main/index.js usa stripToolCallBlocks en onChunk de chat:agent", () => {
+    assert.ok(INDEX_JS.includes("stripToolCallBlocks(chunk.content)"), "onChunk debe filtrar TOOL_CALL");
+  });
+
+  it("chat.js filtra TOOL_CALL del chunk antes de renderizar", () => {
+    assert.ok(CHAT_JS.includes("TOOL_CALL"), "chat.js debe filtrar TOOL_CALL");
+    assert.ok(CHAT_JS.includes("replace(/TOOL_CALL"), "chat.js debe usar regex para filtrar TOOL_CALL");
+  });
+
+  it("chat:agent siempre emite agent:end o agent:error (streamEnded flag)", () => {
+    assert.ok(INDEX_JS.includes("streamEnded"), "debe usar flag streamEnded");
+    assert.ok(INDEX_JS.includes("if (!streamEnded)"), "debe verificar streamEnded antes de enviar end/error");
+  });
+
+  it("chat:agent:approve también usa streamEnded", () => {
+    const matches = INDEX_JS.match(/streamEnded/g) || [];
+    assert.ok(matches.length >= 4, "streamEnded debe aparecer en ambos loops (chat:agent y chat:agent:approve)");
+  });
+
+  it("parseToolCalls parsea TOOL_CALL correctamente", () => {
+    const text = 'Hello TOOL_CALL{"name":"list_files","arguments":{"path":"."}}TOOL_CALL World';
+    const regex = /TOOL_CALL\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*(\{[\s\S]*?\})\s*\}TOOL_CALL/g;
+    const calls = [];
+    let m;
+    while ((m = regex.exec(text)) !== null) {
+      calls.push({ name: m[1], arguments: JSON.parse(m[2]) });
+    }
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].name, "list_files");
+    assert.strictEqual(calls[0].arguments.path, ".");
+  });
+});
+
+describe("v1.4.10: bucle modo plan y filtrado TOOL_CALL", () => {
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+
+  it("plan mode: TOOL_CALL read-only se ejecuta sin emitir agent:plan prematuro", () => {
+    assert.ok(!INDEX_JS.includes('if (session.mode === "plan") {\n          sender.send("agent:plan"'), "plan no debe interceptar TOOL_CALL antes de ejecutar");
+    const planStart = INDEX_JS.indexOf('if (session.mode === "plan") {');
+    const planBlock = INDEX_JS.slice(planStart, planStart + 260);
+    assert.ok(planBlock.includes('sender.send("agent:plan", id, cleanContent)'), "agent:plan solo se emite con cleanContent sin tool_calls");
+    assert.ok(planBlock.includes('"idle"'), "plan emite estado idle al completar");
+  });
+
+  it("stripToolCallBlocks limpia bloques completos y fragmentos", () => {
+    const text1 = 'Hello TOOL_CALL{"name":"list_files","arguments":{"path":"."}}TOOL_CALL World';
+    const clean1 = text1.replace(/TOOL_CALL\{[\s\S]*?\}TOOL_CALL/g, "").trim();
+    assert.strictEqual(clean1, "Hello  World");
+    const text2 = 'Partial TOOL_CALL{"name":"read_fi';
+    const clean2 = text2.replace(/TOOL_CALL\{[\s\S]*?\}TOOL_CALL/g, "").trim();
+    assert.strictEqual(clean2, text2, "fragmentos parciales sin cierre no se filtran (se filtran al completarse)");
+  });
+
+  it("createPlanCard filtra TOOL_CALL del texto del plan", () => {
+    assert.ok(CHAT_JS.includes("planText.replace(/TOOL_CALL"), "createPlanCard debe filtrar TOOL_CALL");
+    assert.ok(CHAT_JS.includes("textContent"), "createPlanCard debe usar textContent para el header");
+  });
+
+  it("persistSession filtra TOOL_CALL y limita título a 44 chars", () => {
+    assert.ok(CHAT_JS.includes("replace(/TOOL_CALL"), "persistSession debe filtrar TOOL_CALL");
+    assert.ok(CHAT_JS.includes("slice(0, 44)"), "auto-título debe limitarse a 44 caracteres");
+    assert.ok(CHAT_JS.includes("replace(/^#+\\s*/, \"\")"), "auto-título debe sanitizar prefijos Markdown");
+  });
+
+  it("chat:agent:approve también filtra TOOL_CALL con stripToolCallBlocks", () => {
+    assert.ok(INDEX_JS.includes("stripToolCallBlocks(result.content)"), "chat:agent:approve debe usar stripToolCallBlocks");
+  });
+});
+
+describe("v1.4.10: breadcrumb y sidebar por proyectos", () => {
+  const APP_JS = readFileSync(path.join(ROOT, "src", "renderer", "app.js"), "utf8");
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+  const HTML = readFileSync(path.join(ROOT, "src", "renderer", "index.html"), "utf8");
+  const CSS = readFileSync(path.join(ROOT, "src", "renderer", "styles.css"), "utf8");
+
+  it("breadcrumb usa document.createElement + textContent (sin innerHTML)", () => {
+    assert.ok(CHAT_JS.includes("updateBreadcrumb"), "chat.js debe definir updateBreadcrumb");
+    assert.ok(CHAT_JS.includes("breadcrumb-project"), "breadcrumb debe tener clase breadcrumb-project");
+    assert.ok(CHAT_JS.includes("breadcrumb-conv"), "breadcrumb debe tener clase breadcrumb-conv");
+    assert.ok(CHAT_JS.includes("textContent"), "breadcrumb debe usar textContent");
+    assert.ok(!CHAT_JS.includes('tbTitle.innerHTML'), "breadcrumb no debe usar innerHTML en tbTitle");
+  });
+
+  it("breadcrumb CSS define estilos para icon, project, sep, conv", () => {
+    assert.ok(CSS.includes("breadcrumb-icon"), "CSS debe definir breadcrumb-icon");
+    assert.ok(CSS.includes("breadcrumb-project"), "CSS debe definir breadcrumb-project");
+    assert.ok(CSS.includes("breadcrumb-sep"), "CSS debe definir breadcrumb-sep");
+    assert.ok(CSS.includes("breadcrumb-conv"), "CSS debe definir breadcrumb-conv");
+  });
+
+  it("createNewChat asigna al proyecto activo o primer workspace", () => {
+    assert.ok(APP_JS.includes("workspaces[0].path"), "createNewChat debe usar el primer workspace si no hay activo");
+    assert.ok(APP_JS.includes("activeWorkspace"), "createNewChat debe usar activeWorkspace");
+  });
+
+  it("Sin proyecto se oculta cuando no hay sesiones huérfanas con mensajes", () => {
+    assert.ok(APP_JS.includes("s.messages.length > 0"), "Sin proyecto solo se muestra con sesiones que tienen mensajes");
+  });
+
+  it("sidebar tiene botón Agregar proyecto", () => {
+    assert.ok(HTML.includes("ws-add-project"), "index.html debe tener botón ws-add-project");
+    assert.ok(APP_JS.includes("wsAddProject"), "app.js debe referenciar wsAddProject");
+    assert.ok(HTML.includes("Agregar proyecto"), "botón debe tener texto Agregar proyecto");
+  });
+
+  it("loadSession y newSession actualizan breadcrumb", () => {
+    assert.ok(CHAT_JS.includes("state.sessionTitle"), "state debe tener sessionTitle");
+    assert.ok(CHAT_JS.includes("updateBreadcrumb()"), "loadSession/newSession/persistSession deben llamar updateBreadcrumb");
+  });
+
+  it("appCreateNewChat usa state.workspace (no null)", () => {
+    assert.ok(CHAT_JS.includes("workspace: state.workspace || null"), "appCreateNewChat debe usar state.workspace");
+  });
+});
+
+// ── Pruebas v1.4.11: session:list con workspace + rename estricto + inline rename ──
+describe("v1.4.11: session:list expone workspace por sesión", () => {
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+
+  it("handler session:list incluye el campo workspace en el mapeo", () => {
+    const start = INDEX_JS.indexOf('ipcMain.handle("session:list"');
+    const block = INDEX_JS.slice(start, start + 500);
+    assert.ok(block.includes("workspace"), "session:list debe incluir workspace");
+    assert.ok(/workspace\s*}/.test(block) || /workspace:\s*workspace/.test(block) || /workspace:\s*s\.workspace/.test(block), "debe mapear workspace al resultado");
+  });
+
+  it("session:list resuelve workspace desde el registro si falta en cfg", () => {
+    const start = INDEX_JS.indexOf('ipcMain.handle("session:list"');
+    const block = INDEX_JS.slice(start, start + 500);
+    assert.ok(block.includes("sessionPath(s.id)") || block.includes("JSON.parse"), "debe leer el registro de sesión para fallback de workspace");
+  });
+
+  it("chats:create persiste workspace en la entrada de cfg.sessions", () => {
+    const start = INDEX_JS.indexOf('ipcMain.handle("chats:create"');
+    const block = INDEX_JS.slice(start, start + 900);
+    assert.ok(/workspace:\s*record\.workspace/.test(block), "chats:create debe guardar workspace en cfg.sessions");
+  });
+});
+
+describe("v1.4.11: session:rename validación estricta", () => {
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+
+  it("exige que title sea string", () => {
+    const start = INDEX_JS.indexOf('ipcMain.handle("session:rename"');
+    const block = INDEX_JS.slice(start, start + 400);
+    assert.ok(block.includes('typeof title !== "string"'), "debe rechazar title no-string");
+  });
+
+  it("elimina caracteres de control y limita a 80 caracteres", () => {
+    const start = INDEX_JS.indexOf('ipcMain.handle("session:rename"');
+    const block = INDEX_JS.slice(start, start + 400);
+    assert.ok(/\\x00-\\x1f/.test(block) || block.includes("\\x7f"), "debe remover caracteres de control");
+    assert.ok(block.includes("slice(0, 80)"), "debe limitar a 80 caracteres");
+  });
+
+  it("rechaza título vacío tras sanitizar", () => {
+    const start = INDEX_JS.indexOf('ipcMain.handle("session:rename"');
+    const block = INDEX_JS.slice(start, start + 400);
+    assert.ok(block.includes("Título vacío"), "debe rechazar título vacío");
+  });
+});
+
+describe("v1.4.11: renombrado inline sin window.prompt", () => {
+  const APP_JS = readFileSync(path.join(ROOT, "src", "renderer", "app.js"), "utf8");
+
+  it("app.js no usa window.prompt", () => {
+    assert.ok(!APP_JS.includes("window.prompt"), "app.js no debe usar window.prompt");
+  });
+
+  it("startInlineRename crea un input real y usa ogApi.session.rename", () => {
+    const start = APP_JS.indexOf("function startInlineRename");
+    const block = APP_JS.slice(start, start + 900);
+    assert.ok(start >= 0, "debe existir startInlineRename");
+    assert.ok(block.includes('document.createElement("input")'), "debe crear un <input> real");
+    assert.ok(block.includes("ogApi.session.rename"), "debe persistir vía ogApi.session.rename");
+    assert.ok(block.includes("textContent"), "debe usar textContent (no innerHTML)");
+    assert.ok(!block.includes("window.prompt"), "startInlineRename no debe usar window.prompt");
+  });
+
+  it("createAndActivateChat activa la sesión creada (_activeSessionId + loadSession)", () => {
+    const start = APP_JS.indexOf("async function createAndActivateChat");
+    const block = APP_JS.slice(start, start + 900);
+    assert.ok(start >= 0, "debe existir createAndActivateChat");
+    assert.ok(block.includes("window._activeSessionId"), "debe fijar _activeSessionId");
+    assert.ok(block.includes("loadSession(sess)"), "debe cargar la sesión creada");
+    assert.ok(block.includes("switchToTab(\"agent\")"), "debe cambiar a la pestaña Agent");
+  });
+});
+
+// ── Pruebas v1.4.12: estabilidad al enviar + manejadores defensivos + CSS listas ──
+describe("v1.4.12: flujo enviar prompt envuelto en try/catch/finally", () => {
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+  const APP_JS = readFileSync(path.join(ROOT, "src", "renderer", "app.js"), "utf8");
+
+  it("sendMessage abre con try y cierra con catch/finally", () => {
+    const start = CHAT_JS.indexOf("async function sendMessage");
+    const end = CHAT_JS.indexOf("/* ============ Sesiones", start);
+    const block = CHAT_JS.slice(start, end);
+    assert.ok(start >= 0, "debe existir sendMessage");
+    assert.ok(/try\s*\{/.test(block), "sendMessage debe abrir con try");
+    assert.ok(/catch\s*\(/.test(block), "sendMessage debe tener catch");
+    assert.ok(/finally\s*\{/.test(block), "sendMessage debe tener finally");
+  });
+
+  it("sendMessage protege state.ogApi y no relanza excepciones", () => {
+    const start = CHAT_JS.indexOf("async function sendMessage");
+    const block = CHAT_JS.slice(start, start + 400);
+    assert.ok(block.includes("if (!state.ogApi)"), "debe verificar state.ogApi antes de usarlo");
+  });
+
+  it("Enter envía con Promise.resolve(...).catch (sin excepción síncrona)", () => {
+    assert.ok(CHAT_JS.includes("Promise.resolve(sendMessage()).catch"), "el handler Enter debe contener el rechazo");
+  });
+
+  it("startInlineRename save() ya no llama loadSession (evita borrar el stream)", () => {
+    const start = APP_JS.indexOf("function startInlineRename");
+    const end = APP_JS.indexOf("function onConfigChange", start);
+    const block = APP_JS.slice(start, end);
+    assert.ok(start >= 0, "debe existir startInlineRename");
+    assert.ok(!block.includes("loadSession(sess)"), "save() no debe recargar la sesión durante el renombrado");
+    assert.ok(block.includes("setSessionTitle(current.title)"), "debe actualizar solo el título con setSessionTitle");
+  });
+
+  it("app.js importa setSessionTitle desde chat.js", () => {
+    assert.ok(/import\s*\{[^}]*setSessionTitle[^}]*\}\s*from\s*"\.\/chat\.js"/.test(APP_JS), "app.js debe importar setSessionTitle");
+  });
+
+  it("chat.js exporta setSessionTitle", () => {
+    assert.ok(/export\s+function\s+setSessionTitle/.test(CHAT_JS), "chat.js debe exportar setSessionTitle");
+  });
+});
+
+describe("v1.4.12: manejadores defensivos globales en main", () => {
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+
+  it("registra process.on('uncaughtException')", () => {
+    assert.ok(/process\.on\("uncaughtException"/.test(INDEX_JS), "debe registrar uncaughtException");
+  });
+
+  it("registra process.on('unhandledRejection')", () => {
+    assert.ok(/process\.on\("unhandledRejection"/.test(INDEX_JS), "debe registrar unhandledRejection");
+  });
+
+  it("registra render-process-gone y unresponsive en el webContents", () => {
+    assert.ok(INDEX_JS.includes('webContents.on("render-process-gone"'), "debe manejar render-process-gone");
+    assert.ok(INDEX_JS.includes('webContents.on("unresponsive"'), "debe manejar unresponsive");
+  });
+
+  it("escribe runtime-errors.log con sanitización y límite de tamaño", () => {
+    assert.ok(INDEX_JS.includes("runtime-errors.log"), "debe escribir runtime-errors.log");
+    assert.ok(INDEX_JS.includes("RUNTIME_LOG_MAX"), "debe limitar el tamaño del log");
+    assert.ok(INDEX_JS.includes("[REDACTED_KEY]"), "debe redactar llaves");
+    assert.ok(INDEX_JS.includes("[REDACTED_EMAIL]"), "debe redactar correos");
+  });
+
+  it("notifica al renderer con canal runtime:error en lugar de cerrar", () => {
+    assert.ok(INDEX_JS.includes('webContents.send("runtime:error"'), "debe notificar runtime:error");
+    const PRELOAD = readFileSync(path.join(ROOT, "src", "preload", "index.js"), "utf8");
+    assert.ok(PRELOAD.includes('ipcRenderer.on("runtime:error"'), "preload debe exponer runtime.onError");
+  });
+
+  it("no registra prompts completos ni variables de entorno en el log", () => {
+    const start = INDEX_JS.indexOf("function logRuntimeError");
+    const block = INDEX_JS.slice(start, start + 600);
+    assert.ok(!/process\.env/.test(block), "logRuntimeError no debe volcar process.env");
+  });
+});
+
+describe("v1.4.12: CSS mensajes estilo frontera y listas numeradas", () => {
+  const CSS = readFileSync(path.join(ROOT, "src", "renderer", "styles.css"), "utf8");
+
+  it("burbuja de usuario usa tarjeta neutra #f3f4f6 (sin azul/lila)", () => {
+    const start = CSS.indexOf(".message.user .msg-content");
+    const block = CSS.slice(start, start + 220);
+    assert.ok(block.includes("background: #f3f4f6"), "fondo neutro #f3f4f6");
+    assert.ok(block.includes("border: 1px solid #e5e7eb"), "borde gris suave");
+    assert.ok(block.includes("color: #111827"), "texto de alto contraste");
+    assert.ok(!/sb-accent/.test(block), "no debe usar el acento azul/lila anterior");
+  });
+
+  it("respuesta del asistente es transparente sin caja azul", () => {
+    const start = CSS.indexOf(".message.assistant .msg-content");
+    const block = CSS.slice(start, start + 220);
+    assert.ok(block.includes("background: transparent"), "fondo transparente");
+    assert.ok(block.includes("box-shadow: none"), "sin sombra de caja");
+  });
+
+  it("listas numeradas con padding holgado y position outside", () => {
+    const start = CSS.indexOf(".msg-content ol");
+    const block = CSS.slice(start, start + 260);
+    assert.ok(block.includes("padding-left: 2.25rem"), "padding-left 2.25rem");
+    assert.ok(block.includes("list-style-position: outside"), "marcadores fuera");
+    assert.ok(block.includes(".msg-content li"), "regla para li");
+  });
+
+  it("cuerpo de mensaje con overflow visible y wrap anywhere (sin recorte)", () => {
+    const start = CSS.indexOf(".msg-content {");
+    const block = CSS.slice(start, start + 320);
+    assert.ok(block.includes("overflow: visible"), "overflow visible en el cuerpo");
+    assert.ok(block.includes("overflow-wrap: anywhere"), "overflow-wrap anywhere");
+    assert.ok(!/overflow:\s*hidden/.test(block), "el cuerpo no debe usar overflow hidden");
+  });
+
+  it("solo pre y table usan overflow-x auto", () => {
+    const preStart = CSS.indexOf(".msg-content pre {");
+    const preBlock = CSS.slice(preStart, preStart + 200);
+    assert.ok(preBlock.includes("overflow-x: auto"), "pre debe desplazar en x");
+    const tableStart = CSS.indexOf(".msg-content table {");
+    const tableBlock = CSS.slice(tableStart, tableStart + 200);
+    assert.ok(tableBlock.includes("overflow-x: auto"), "table debe desplazar en x");
+  });
+});
+
+// ── Pruebas v1.4.13: barra de actividad en vivo (thinking/running/streaming/idle) ──
+describe("v1.4.13: main emite estados de actividad y sanitiza detail", () => {
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+  const PRELOAD = readFileSync(path.join(ROOT, "src", "preload", "index.js"), "utf8");
+
+  it("emite payload unificado por el canal chat:activity", () => {
+    assert.ok(INDEX_JS.includes('sender.send("chat:activity"'), "debe enviar chat:activity");
+    assert.ok(INDEX_JS.includes("sessionId: id"), "payload debe incluir sessionId");
+    assert.ok(INDEX_JS.includes("phase:"), "payload debe incluir phase");
+  });
+
+  it("emite thinking, streaming, running, waiting, idle, error y cancelled", () => {
+    assert.ok(INDEX_JS.includes('"thinking"'), "debe emitir thinking");
+    assert.ok(INDEX_JS.includes('"streaming"'), "debe emitir streaming");
+    assert.ok(INDEX_JS.includes('"running"'), "debe emitir running");
+    assert.ok(INDEX_JS.includes('"waiting"'), "debe emitir waiting");
+    assert.ok(INDEX_JS.includes('"idle"'), "debe emitir idle");
+    assert.ok(INDEX_JS.includes('"error"'), "debe emitir error");
+    assert.ok(INDEX_JS.includes('"cancelled"'), "debe emitir cancelled");
+  });
+
+  it("streaming se notifica una sola vez por turno (sin saturar IPC)", () => {
+    assert.ok(INDEX_JS.includes("streamingNotified"), "debe usar un Set de control");
+    assert.ok(INDEX_JS.includes("function notifyStreamingOnce"), "debe existir notifyStreamingOnce");
+  });
+
+  it("running incluye detalle breve de herramienta (tool · argumento)", () => {
+    assert.ok(INDEX_JS.includes("function toolDetail"), "debe existir toolDetail");
+    assert.ok(INDEX_JS.includes('" · "'), "debe concatenar herramienta y argumento");
+  });
+
+  it("detail se sanitiza (sin secretos ni saltos descontrolados)", () => {
+    const start = INDEX_JS.indexOf("function emitActivity");
+    const block = INDEX_JS.slice(start, start + 400);
+    assert.ok(block.includes("sanitizeErrorText"), "emitActivity debe sanitizar detail");
+  });
+
+  it("preload expone chat.onActivity", () => {
+    assert.ok(PRELOAD.includes('ipcRenderer.on("chat:activity"'), "preload debe exponer chat.onActivity");
+  });
+});
+
+describe("v1.4.13: render del indicador con textContent y SVG (sin innerHTML/emojis)", () => {
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+  const HTML = readFileSync(path.join(ROOT, "src", "renderer", "index.html"), "utf8");
+  const CSS = readFileSync(path.join(ROOT, "src", "renderer", "styles.css"), "utf8");
+
+  it("chat.js escucha onActivity y usa setActivity", () => {
+    assert.ok(CHAT_JS.includes("ogApi.chat.onActivity"), "debe suscribirse a onActivity");
+    assert.ok(/export\s+function\s+setActivity/.test(CHAT_JS), "debe exportar setActivity");
+    assert.ok(/export\s+function\s+resetActivity/.test(CHAT_JS), "debe exportar resetActivity");
+  });
+
+  it("el indicador se construye con createElementNS y textContent (sin innerHTML)", () => {
+    const start = CHAT_JS.indexOf("function makeSvg");
+    const end = CHAT_JS.indexOf("export function setActivity");
+    const block = CHAT_JS.slice(start, end);
+    assert.ok(block.includes("createElementNS"), "debe crear SVG con createElementNS");
+    assert.ok(!block.includes("innerHTML"), "setActivityIcon no debe usar innerHTML");
+    const setStart = CHAT_JS.indexOf("export function setActivity");
+    const setBlock = CHAT_JS.slice(setStart, setStart + 1600);
+    assert.ok(setBlock.includes("textContent"), "debe usar textContent");
+    assert.ok(!setBlock.includes("innerHTML"), "setActivity no debe usar innerHTML");
+  });
+
+  it("no usa emojis estándar en el render de actividad", () => {
+    const start = CHAT_JS.indexOf("const SVG_NS");
+    const end = CHAT_JS.indexOf("export function resetActivity");
+    const block = CHAT_JS.slice(start, end);
+    assert.ok(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(block), "no debe contener emojis estándar");
+  });
+
+  it("index.html define la barra de actividad con icono, label, detail y tiempo", () => {
+    assert.ok(HTML.includes('id="activity-bar"'), "debe existir activity-bar");
+    assert.ok(HTML.includes('id="activity-icon"'), "debe existir activity-icon");
+    assert.ok(HTML.includes('id="activity-label"'), "debe existir activity-label");
+    assert.ok(HTML.includes('id="activity-detail"'), "debe existir activity-detail");
+    assert.ok(HTML.includes('id="activity-time"'), "debe existir activity-time");
+  });
+
+  it("CSS anima el icono con @keyframes (sin setInterval en el render de actividad)", () => {
+    assert.ok(CSS.includes("@keyframes activity-spin"), "debe definir activity-spin");
+    assert.ok(CSS.includes("@keyframes activity-pulse"), "debe definir activity-pulse");
+    const start = CHAT_JS.indexOf("const SVG_NS");
+    const end = CHAT_JS.indexOf("export function resetActivity");
+    const block = CHAT_JS.slice(start, end);
+    assert.ok(!block.includes("setInterval"), "el render de actividad no debe usar setInterval");
+    assert.ok(block.includes("requestAnimationFrame"), "debe animar con requestAnimationFrame");
+  });
+
+  it("resetActivity limpia la barra al cambiar de conversación", () => {
+    const loadStart = CHAT_JS.indexOf("export function loadSession");
+    const loadBlock = CHAT_JS.slice(loadStart, loadStart + 500);
+    assert.ok(loadBlock.includes("resetActivity()"), "loadSession debe reiniciar la actividad");
+  });
+
+  it("párrafos con white-space pre-wrap y listas con padding holgado", () => {
+    assert.ok(CSS.includes(".msg-content p") && CSS.includes("white-space: pre-wrap"), "párrafos deben respetar saltos");
+    assert.ok(CSS.includes("padding-left: 2.25rem"), "listas con padding holgado");
+  });
+});
+
+// ── Pruebas v1.4.14: botón Copiar siempre visible + sin "Sin conversaciones" residual ──
+describe("v1.4.14: botón Copiar siempre visible", () => {
+  const CSS = readFileSync(path.join(ROOT, "src", "renderer", "styles.css"), "utf8");
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+
+  it("CSS .msg-copy es siempre visible (opacity/visibility/pointer-events)", () => {
+    const start = CSS.indexOf(".msg-copy {");
+    const block = CSS.slice(start, start + 260);
+    assert.ok(block.includes("opacity: 1"), "opacity 1");
+    assert.ok(block.includes("visibility: visible"), "visibility visible");
+    assert.ok(block.includes("pointer-events: auto"), "pointer-events auto");
+  });
+
+  it("CSS ya no depende de :hover para mostrar el botón", () => {
+    assert.ok(!CSS.includes(".message:hover .msg-copy"), "no debe depender de hover");
+  });
+
+  it("CSS .msg-head ubica el botón en cabecera sin tapar texto", () => {
+    assert.ok(CSS.includes(".msg-head {"), "debe existir .msg-head");
+    const start = CSS.indexOf(".msg-head {");
+    const block = CSS.slice(start, start + 200);
+    assert.ok(block.includes("justify-content: flex-end"), "cabecera alineada a la derecha");
+  });
+
+  it("addCopyButton usa createElement + textContent (sin innerHTML) y muestra Copiado", () => {
+    const start = CHAT_JS.indexOf("function addCopyButton");
+    const end = CHAT_JS.indexOf("function finishStreaming", start);
+    const block = CHAT_JS.slice(start, end);
+    assert.ok(start >= 0, "debe existir addCopyButton");
+    assert.ok(block.includes('document.createElement("button")'), "debe crear el botón con createElement");
+    assert.ok(block.includes("textContent"), "debe usar textContent");
+    assert.ok(block.includes('"Copiado"'), "debe mostrar Copiado");
+    assert.ok(block.includes("navigator.clipboard"), "debe tener respaldo navigator.clipboard");
+    assert.ok(!block.includes("innerHTML"), "addCopyButton no debe usar innerHTML");
+  });
+});
+
+describe("v1.4.14: Sin conversaciones solo cuando no hay sesiones", () => {
+  const APP_JS = readFileSync(path.join(ROOT, "src", "renderer", "app.js"), "utf8");
+
+  it("agrupa por clave normalizada y consulta con normalizeWorkspaceKey", () => {
+    assert.ok(APP_JS.includes("const key = normalizeWorkspaceKey(ws)"), "debe agrupar por clave normalizada");
+    assert.ok(APP_JS.includes("byWs.get(normalizeWorkspaceKey(w.path))"), "debe consultar con clave normalizada");
+  });
+
+  it("vincula la sesión activa sin workspace al proyecto activo", () => {
+    assert.ok(APP_JS.includes("s.id === activeId ? activeWorkspace"), "la sesión activa debe asociarse al proyecto activo");
+  });
+
+  it("Sin conversaciones solo se muestra con projSessions.length === 0", () => {
+    const start = APP_JS.indexOf('const projSessions = sortSessions');
+    const block = APP_JS.slice(start, start + 260);
+    assert.ok(block.includes("projSessions.length === 0"), "condición de vacío");
+    assert.ok(block.includes('"Sin conversaciones"'), "texto residual");
+  });
+});
+
+// ── Pruebas v1.4.15: barra inferior de copiado con SVG en respuestas del asistente ──
+describe("v1.4.15: barra inferior Copiar con SVG en cada respuesta", () => {
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+  const CSS = readFileSync(path.join(ROOT, "src", "renderer", "styles.css"), "utf8");
+
+  it("addCopyButton crea barra inferior .msg-actions y la adjunta al final", () => {
+    const start = CHAT_JS.indexOf("function addCopyButton");
+    const end = CHAT_JS.indexOf("function finishStreaming", start);
+    const block = CHAT_JS.slice(start, end);
+    assert.ok(block.includes('bar.className = "msg-actions"'), "debe crear .msg-actions");
+    assert.ok(block.includes("msgEl.appendChild(bar)"), "debe adjuntar la barra al final del mensaje");
+    assert.ok(!block.includes("insertBefore"), "no debe insertar al inicio");
+  });
+
+  it("el botón usa icono SVG de doble recuadro (createElementNS) y label textContent", () => {
+    const start = CHAT_JS.indexOf("function addCopyButton");
+    const end = CHAT_JS.indexOf("function finishStreaming", start);
+    const block = CHAT_JS.slice(start, end);
+    assert.ok(block.includes('makeSvg("svg"'), "debe crear SVG con makeSvg");
+    assert.ok(block.includes('makeSvg("rect"'), "debe dibujar el recuadro de copiado");
+    assert.ok(block.includes('label.textContent = "Copiado"'), "debe cambiar a Copiado con textContent");
+    assert.ok(block.includes('btn.setAttribute("aria-label"'), "debe actualizar aria-label");
+    assert.ok(!block.includes("innerHTML"), "no debe usar innerHTML");
+  });
+
+  it("el botón de copiado se adjunta a respuestas del asistente y al cargar historial", () => {
+    assert.ok(CHAT_JS.includes("addCopyButton(el, \"\")"), "ensureAssistantMessage/ensureAgentAssistant deben adjuntar el botón");
+    const addStart = CHAT_JS.indexOf("function addMessage");
+    const addBlock = CHAT_JS.slice(addStart, addStart + 260);
+    assert.ok(addBlock.includes("addCopyButton(div, content)"), "addMessage (historial) debe adjuntar el botón");
+  });
+
+  it("CSS .msg-actions y .msg-copy son visibles sin overflow que oculte la barra", () => {
+    assert.ok(CSS.includes(".msg-actions {"), "debe existir .msg-actions");
+    const start = CSS.indexOf(".msg-copy {");
+    const block = CSS.slice(start, start + 260);
+    assert.ok(block.includes("opacity: 1"), "opacity 1");
+    assert.ok(block.includes("visibility: visible"), "visibility visible");
+    assert.ok(block.includes("pointer-events: auto"), "pointer-events auto");
+    assert.ok(CSS.includes(".msg-copy svg { display: block"), "el SVG debe mostrarse en línea");
+  });
+});
+
+// ── Pruebas v1.4.16: ejecución de herramientas + breadcrumb sin duplicación ──
+describe("v1.4.16: systemPromptForMode declara herramientas y workspace", () => {
+  const { systemPromptForMode } = agentModule;
+
+  it("plan con workspacePath incluye herramientas de lectura y no niega acceso", () => {
+    const p = systemPromptForMode("plan", { workspacePath: "C:\\tmp\\demo" });
+    assert.ok(p.includes("list_files"), "debe listar list_files");
+    assert.ok(p.includes("read_file"), "debe listar read_file");
+    assert.ok(p.includes("search_in_files"), "debe listar search_in_files");
+    assert.ok(p.includes("C:\\tmp\\demo"), "debe incluir el workspace asignado");
+    assert.ok(p.includes("TOOL_CALL"), "debe indicar el formato TOOL_CALL");
+    assert.ok(!/NO tienes acceso a (las )?herramientas/i.test(p), "no debe negar acceso a herramientas");
+    assert.ok(!/careces de acceso/i.test(p), "no debe afirmar que carece de acceso");
+  });
+
+  it("modo con herramientas pero sin workspace no simula filesystem", () => {
+    const p = systemPromptForMode("code", {});
+    assert.ok(/No hay carpeta de proyecto/i.test(p), "debe advertir que no hay workspace");
+    assert.ok(/No simules acceso al filesystem/i.test(p), "no debe simular acceso");
+  });
+
+  it("systemPromptForMode acepta allowedTools explícitos", () => {
+    const p = systemPromptForMode("plan", { workspacePath: "C:\\tmp\\demo", allowedTools: ["read_file"] });
+    assert.ok(p.includes("read_file"), "debe incluir la herramienta indicada");
+  });
+});
+
+describe("v1.4.16: parseToolCalls reconoce espacios y saltos de línea", () => {
+  const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+
+  it("el regex de index.js tolera espacios alrededor del JSON", () => {
+    assert.ok(INDEX_JS.includes("TOOL_CALL\\s*\\{\\s*\"name\""), "el regex debe permitir espacios tras TOOL_CALL y {");
+  });
+
+  it("extrae list_files con saltos de línea internos", () => {
+    const re = /TOOL_CALL\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*(\{[\s\S]*?\})\s*\}\s*TOOL_CALL/g;
+    const text = 'Pensando...\nTOOL_CALL\n{\n  "name": "list_files",\n  "arguments": { "path": "." }\n}\nTOOL_CALL\nfin';
+    const calls = [];
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      calls.push({ name: m[1], arguments: JSON.parse(m[2]) });
+    }
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].name, "list_files");
+    assert.strictEqual(calls[0].arguments.path, ".");
+  });
+});
+
+describe("v1.4.16: breadcrumb superior sin duplicar proyecto", () => {
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+
+  it("persistSession usa state.sessionTitle (no el texto del breadcrumb)", () => {
+    const start = CHAT_JS.indexOf("function persistSession");
+    const block = CHAT_JS.slice(start, start + 700);
+    assert.ok(block.includes("const currentTitle = state.sessionTitle"), "debe usar state.sessionTitle");
+    assert.ok(!block.includes("tbTitle ? tbTitle.textContent"), "no debe leer el texto renderizado del breadcrumb");
+  });
+
+  it("updateBreadcrumb no repite la conversación cuando iguala al proyecto", () => {
+    const block = CHAT_JS;
+    assert.ok(block.includes("sessionTitle !=="), "debe evitar mostrar conv igual al proyecto");
+    assert.ok(block.includes('tbTitle.textContent = ""'), "debe limpiar antes de reconstruir");
+  });
+
+  it("el icono del breadcrumb se crea con SVG (sin innerHTML)", () => {
+    const start = CHAT_JS.indexOf("export function updateBreadcrumb");
+    const block = CHAT_JS.slice(start, start + 1400);
+    assert.ok(block.includes("makeSvg(\"svg\""), "debe usar makeSvg");
+    assert.ok(!block.includes("innerHTML"), "no debe usar innerHTML");
+  });
+});
+
+// ── Pruebas v1.4.17: normalización de mensajes (evita 422 extra_forbidden) ──
+describe("v1.4.17: sanitizeMessagesForProvider normaliza el payload LLM", () => {
+  const { sanitizeMessagesForProvider } = agentModule;
+
+  it("elimina name, tool_call_id y tool_calls y convierte role tool a user", () => {
+    const input = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "hola" },
+      { role: "assistant", content: "TOOL_CALL{\"name\":\"list_files\",\"arguments\":{\"path\":\".\"}}TOOL_CALL" },
+      { role: "tool", name: "list_files", tool_call_id: "abc", content: JSON.stringify({ ok: true, entries: [] }) },
+    ];
+    const out = sanitizeMessagesForProvider(input);
+    assert.strictEqual(out.length, 4);
+    for (const m of out) {
+      assert.deepStrictEqual(Object.keys(m).sort(), ["content", "role"], "solo role y content");
+      assert.ok(["system", "user", "assistant"].includes(m.role), "role permitido");
+    }
+    assert.strictEqual(out[3].role, "user", "tool se normaliza a user");
+    assert.ok(out[3].content.includes("list_files") || out[3].content.length > 0, "no debe vaciar content");
+  });
+
+  it("trunca salidas de herramienta extensas a <= 16000 y no vacia content", () => {
+    const big = "x".repeat(20000);
+    const out = sanitizeMessagesForProvider([{ role: "user", content: "Resultado de herramienta (read_file):\n" + big }]);
+    assert.ok(out[0].content.length <= 16000 + 60, "debe truncar cerca del tope");
+    assert.ok(out[0].content.length > 0, "no debe vaciar content");
+  });
+
+  it("descarta mensajes vacíos y normaliza roles inválidos a user", () => {
+    const out = sanitizeMessagesForProvider([
+      { role: "assistant", content: "   " },
+      { role: "weird", content: "dato" },
+      null,
+    ]);
+    assert.strictEqual(out.length, 1);
+    assert.strictEqual(out[0].role, "user");
+    assert.strictEqual(out[0].content, "dato");
+  });
+});
+
+describe("v1.4.17: breadcrumb reemplaza limpio sin duplicaciones", () => {
+  const CHAT_JS = readFileSync(path.join(ROOT, "src", "renderer", "chat.js"), "utf8");
+
+  it("updateBreadcrumb limpia separadores y prefijos de proyecto repetidos", () => {
+    const start = CHAT_JS.indexOf("export function updateBreadcrumb");
+    const block = CHAT_JS.slice(start, start + 1400);
+    assert.ok(block.includes("split(\"\\u203a\")"), "debe tomar el último segmento tras separador");
+    assert.ok(block.includes("sessionTitle.slice(projectName.length)"), "debe recortar prefijos de proyecto repetidos");
+    assert.ok(block.includes('tbTitle.textContent = ""'), "debe reemplazar (limpiar) antes de reconstruir");
+  });
+
+  it("index.js construye mensajes de agente con sanitizeMessagesForProvider", () => {
+    const INDEX_JS = readFileSync(path.join(ROOT, "src", "main", "index.js"), "utf8");
+    assert.ok(INDEX_JS.includes("sanitizeMessagesForProvider"), "buildAgentMessages debe sanitizar");
+    assert.ok(!/role:\s*"tool"/.test(INDEX_JS), "no debe enviar role tool al proveedor");
+    assert.ok(INDEX_JS.includes("Resultado de herramienta ("), "debe usar formato limpio role user");
+  });
+});
 });

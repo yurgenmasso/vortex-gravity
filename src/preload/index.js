@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld("ogApi", {
     onAgentToolConfirm: (cb) => ipcRenderer.on("agent:tool_confirm", (_, id, name, args) => cb(id, name, args)),
     onAgentEnd: (cb) => ipcRenderer.on("agent:end", (_, id, aborted) => cb(id, aborted)),
     onAgentError: (cb) => ipcRenderer.on("agent:error", (_, id, err) => cb(id, err)),
+    onActivity: (cb) => ipcRenderer.on("chat:activity", (_, payload) => cb(payload)),
     off: (channel) => ipcRenderer.removeAllListeners(channel),
   },
   session: {
@@ -106,6 +107,9 @@ contextBridge.exposeInMainWorld("ogApi", {
   app: {
     version: () => ipcRenderer.invoke("app:version"),
   },
+  runtime: {
+    onError: (cb) => ipcRenderer.on("runtime:error", (_, payload) => cb(payload)),
+  },
   window: {
     minimize: () => ipcRenderer.invoke("window:minimize"),
     maximize: () => ipcRenderer.invoke("window:maximize"),
@@ -116,6 +120,12 @@ contextBridge.exposeInMainWorld("ogApi", {
   },
   clipboard: {
     writeText: (text) => ipcRenderer.invoke("clipboard:writeText", text),
+  },
+  update: {
+    startBackgroundDownload: (opts) => ipcRenderer.invoke("update:startBackgroundDownload", opts),
+    installForegroundUpdate: (opts) => ipcRenderer.invoke("update:installForegroundUpdate", opts),
+    onUpdateProgress: (cb) => ipcRenderer.on("update:progress", (_, p) => cb(p)),
+    onUpdateReady: (cb) => ipcRenderer.on("update:ready", (_, p) => cb(p)),
   },
   asset: {
     getUrl: (name) => ipcRenderer.invoke("asset:getUrl", name),

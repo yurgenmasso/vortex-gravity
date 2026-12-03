@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
 const { URL } = require("node:url");
 
-const { TOOLS, MAX_ITERATIONS, AGENT_MODES, getModeConfig, isToolAllowed, systemPromptForMode, executeTool, resolveSafe } = require("./agent");
+const { TOOLS, MAX_ITERATIONS, AGENT_MODES, getModeConfig, isToolAllowed, isReadOnlyTool, systemPromptForMode, executeTool, resolveSafe, sanitizeMessagesForProvider } = require("./agent");
 const freeRouter = require("./freeRouter");
 const { isAllowedHost, isAllowedVortexHost, isAllowedLocalLlmUrl, getVortexGatewayProfile, buildLocalPoolAsync, selectLocalModelAsync } = freeRouter;
 
@@ -21,11 +21,96 @@ let mainWindow = null;
 const streams = new Map(); // id -> { controller, aborted }
 let currentWorkspace = null;
 
+// ---------- Registro defensivo de errores en tiempo de ejecución ----------
+// Solo se registran nombre, mensaje sanitizado (sin secretos/tokens/prompts) y stack.
+const RUNTIME_LOG = path.join(USER_DATA, "runtime-errors.log");
+const RUNTIME_LOG_MAX = 1024 * 1024; // 1 MB, recorte por la mitad al superarse
+
+function sanitizeErrorText(s) {
+  let t = String(s == null ? "" : s);
+  t = t.replace(/sk-[A-Za-z0-9_-]{6,}/g, "[REDACTED_KEY]");
+  t = t.replace(/gsk_[A-Za-z0-9_-]{6,}/g, "[REDACTED_KEY]");
+  t = t.replace(/AIza[A-Za-z0-9_-]{6,}/g, "[REDACTED_KEY]");
+  t = t.replace(/vk_[A-Za-z0-9_-]{6,}/g, "[REDACTED_KEY]");
+  t = t.replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]");
+  t = t.replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[REDACTED_EMAIL]");
+  return t.slice(0, 500);
+}
+
+function logRuntimeError(kind, err) {
+  try {
+    const name = err && err.name ? String(err.name) : "Error";
+    const msg = sanitizeErrorText(err && err.message != null ? err.message : err);
+    const stack = sanitizeErrorText(err && err.stack ? err.stack : "");
+    const line = "[" + new Date().toISOString() + "] " + kind + " " + name + ": " + msg + "\n" + stack + "\n";
+    let existing = "";
+    try { existing = fs.readFileSync(RUNTIME_LOG, "utf8"); } catch (_) {}
+    if (existing.length + line.length > RUNTIME_LOG_MAX) {
+      existing = existing.slice(Math.floor(existing.length * 0.5));
+    }
+    fs.writeFileSync(RUNTIME_LOG, existing + line, "utf8");
+  } catch (_) {}
+}
+
+function notifyRenderer(kind, err) {
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("runtime:error", {
+        kind: String(kind || "error"),
+        message: sanitizeErrorText(err && err.message != null ? err.message : err),
+      });
+    }
+  } catch (_) {}
+}
+
+process.on("uncaughtException", (err) => {
+  logRuntimeError("uncaughtException", err);
+  notifyRenderer("uncaughtException", err);
+});
+process.on("unhandledRejection", (reason) => {
+  logRuntimeError("unhandledRejection", reason);
+  notifyRenderer("unhandledRejection", reason);
+});
+
 // Caché del catálogo público de OpenRouter (TTL 30 min, sin red persistente)
 let catalogCache = { models: null, fetchedAt: 0 };
 const CATALOG_TTL_MS = 30 * 60 * 1000;
 const CATALOG_TIMEOUT_MS = 6000;
 const OPENROUTER_CATALOG_URL = "https://openrouter.ai/api/v1/models";
+
+// ---------- Actividad en vivo (thinking / streaming / running / waiting / idle) ----------
+const streamingNotified = new Set();
+function emitActivity(sender, id, phase, label, detail) {
+  try {
+    const p = String(phase || "idle");
+    if (p === "idle" || p === "error" || p === "cancelled") streamingNotified.delete(id);
+    sender.send("chat:activity", {
+      sessionId: id,
+      phase: p,
+      label: String(label || ""),
+      detail: sanitizeErrorText(detail == null ? "" : detail),
+    });
+  } catch (_) {}
+}
+function notifyStreamingOnce(sender, id) {
+  if (streamingNotified.has(id)) return;
+  streamingNotified.add(id);
+  emitActivity(sender, id, "streaming", "Responding", "Generando respuesta...");
+}
+function sendChunk(sender, id, payload) {
+  notifyStreamingOnce(sender, id);
+  sender.send("chat:chunk", id, payload);
+}
+function toolDetail(name, args) {
+  try {
+    const a = args || {};
+    const pick = a.path || a.command || a.pattern || a.query || a.file || a.url || "";
+    const brief = String(pick).replace(/\s+/g, " ").trim().slice(0, 40);
+    return brief ? String(name || "tool") + " · " + brief : String(name || "tool");
+  } catch (_) {
+    return String(name || "tool");
+  }
+}
 
 function priceLabel(prompt, completion) {
   const p = Number(prompt || 0);
@@ -275,6 +360,17 @@ function createWindow() {
     if (level >= 2) console.error("[RENDERER]", String(msg), String(src) + ":" + String(line));
   });
   win.webContents.on("preload-error", (_e, path, err) => console.error("[PRELOAD ERROR]", path, err));
+
+  // Estabilidad: captura caídas del renderer sin cerrar silenciosamente la ventana
+  win.webContents.on("render-process-gone", (_e, details) => {
+    const reason = details && details.reason ? String(details.reason) : "unknown";
+    logRuntimeError("render-process-gone", new Error(reason));
+    notifyRenderer("render-process-gone", new Error("El proceso de interfaz se cerró inesperadamente (" + reason + ")."));
+  });
+  win.webContents.on("unresponsive", () => {
+    logRuntimeError("unresponsive", new Error("renderer unresponsive"));
+    notifyRenderer("unresponsive", new Error("La interfaz no responde."));
+  });
 
   // ---------- Menú contextual nativo (Copiar / Seleccionar todo / Cortar / Pegar) ----------
   win.webContents.on("context-menu", (event, params) => {
@@ -626,6 +722,8 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
 
   const sender = event.sender;
 
+  emitActivity(sender, id, "thinking", "Thinking", "Analizando solicitud y seleccionando modelo...");
+
   const cfg = readConfig();
   let resolvedModel = model;
   let baseUrl, apiKey;
@@ -690,6 +788,7 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
     } catch (e) {
       lastErr = e.message;
     }
+    emitActivity(sender, id, "error", "Error", "Todos los modelos gratuitos fallaron");
     sender.send("chat:error", id, `Todos los modelos gratuitos fallaron (${freeRouter.MAX_RETRIES_PER_TURN} intentos cloud + local): ${lastErr}`);
     streams.delete(id);
     return { ok: false, error: lastErr || "Todos los modelos fallaron" };
@@ -703,6 +802,7 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
     try {
       const url = new URL((baseUrl || "http://localhost:11434/v1").replace(/\/+$/, '') + "/chat/completions").toString();
       if (!isAllowedHost(url)) {
+        emitActivity(sender, id, "error", "Error", "Host no permitido (anti-SSRF)");
         sender.send("chat:error", id, "Host no permitido en lista blanca (anti-SSRF)");
         streams.delete(id);
         return;
@@ -724,6 +824,7 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
       });
       if (!res.ok) {
         const txt = await res.text();
+        emitActivity(sender, id, "error", "Error", "HTTP " + res.status);
         sender.send("chat:error", id, `HTTP ${res.status}: ${txt}`);
         streams.delete(id);
         return;
@@ -741,6 +842,7 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
         buffer = lines.pop() || "";
         for (const line of lines) {
           if (streams.get(id).aborted) {
+            emitActivity(sender, id, "cancelled", "Cancelled", "Generación cancelada");
             sender.send("chat:end", id, true);
             streams.delete(id);
             return;
@@ -756,7 +858,7 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
             const content = delta.content || "";
             const role = delta.role || "";
             if (content || role) {
-              sender.send("chat:chunk", id, { content, role, done: false });
+              sendChunk(sender, id, { content, role, done: false });
             }
           } catch (_) {
             // ignorar lineas de datos mal formadas
@@ -764,11 +866,14 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
         }
       }
 
+      emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
       sender.send("chat:end", id, false);
     } catch (e) {
       if (e.name === "AbortError") {
+        emitActivity(sender, id, "cancelled", "Cancelled", "Generación cancelada");
         sender.send("chat:end", id, true);
       } else {
+        emitActivity(sender, id, "error", "Error", e.message);
         sender.send("chat:error", id, e.message);
       }
     } finally {
@@ -833,11 +938,12 @@ async function attemptFreeStream(sender, id, model, baseUrl, apiKey, messages, c
           const content = delta.content || "";
           const role = delta.role || "";
           if (content || role) {
-            sender.send("chat:chunk", id, { content, role, done: false });
+            sendChunk(sender, id, { content, role, done: false });
           }
         } catch (_) {}
       }
     }
+    emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
     sender.send("chat:end", id, false);
     return { ok: true };
   } catch (e) {
@@ -908,11 +1014,12 @@ async function attemptVortexStream(sender, id, model, baseUrl, apiKey, messages,
           const content = delta.content || "";
           const role = delta.role || "";
           if (content || role) {
-            sender.send("chat:chunk", id, { content, role, done: false });
+            sendChunk(sender, id, { content, role, done: false });
           }
         } catch (_) {}
       }
     }
+    emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
     sender.send("chat:end", id, false);
     return { ok: true };
   } catch (e) {
@@ -988,6 +1095,7 @@ async function attemptLocalStream(sender, id, model, baseUrl, apiKey, messages, 
             content = msg.content || "";
             role = msg.role || "";
             if (json.done === true) {
+              emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
               sender.send("chat:end", id, false);
               return { ok: true };
             }
@@ -998,12 +1106,13 @@ async function attemptLocalStream(sender, id, model, baseUrl, apiKey, messages, 
             role = delta.role || "";
           }
           if (content || role) {
-            sender.send("chat:chunk", id, { content, role, done: false });
+            sendChunk(sender, id, { content, role, done: false });
           }
         } catch (_) {}
       }
     }
     if (localProvider !== "ollama") {
+      emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
       sender.send("chat:end", id, false);
     }
     return { ok: true };
@@ -1030,7 +1139,7 @@ const agentSessions = new Map(); // id -> { messages, mode, workspace, iteration
 function parseToolCalls(text) {
   // OpenAI-style tool_calls in content (rare in streaming) - try JSON blocks first
   const calls = [];
-  const xmlRegex = /TOOL_CALL\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*(\{[\s\S]*?\})\s*\}TOOL_CALL/g;
+  const xmlRegex = /TOOL_CALL\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*(\{[\s\S]*?\})\s*\}\s*TOOL_CALL/g;
   let m;
   while ((m = xmlRegex.exec(text)) !== null) {
     try {
@@ -1040,11 +1149,16 @@ function parseToolCalls(text) {
   return calls;
 }
 
+function stripToolCallBlocks(text) {
+  if (typeof text !== "string") return "";
+  return text.replace(/TOOL_CALL\{[\s\S]*?\}TOOL_CALL/g, "").trim();
+}
+
 function buildAgentMessages(systemPrompt, messages) {
-  return [
+  return sanitizeMessagesForProvider([
     { role: "system", content: systemPrompt },
     ...messages,
-  ];
+  ]);
 }
 
 async function callModelStream({ sender, id, model, baseUrl, apiKey, messages, signal, onChunk, endpointPath, maxTokens, gatewayMode }) {
@@ -1111,7 +1225,7 @@ async function callModelStream({ sender, id, model, baseUrl, apiKey, messages, s
   }
 }
 
-ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages, mode, workspace, useFree, tierPreference }) => {
+ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages, mode, workspace, useFree, tierPreference, autoApprove }) => {
   const sender = event.sender;
   const controller = new AbortController();
   streams.set(id, { controller, aborted: false });
@@ -1161,21 +1275,31 @@ ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages
     endpointPath, maxTokens, gatewayMode,
     useFree: !!useFree,
     tierPreference: tierPreference || 1,
+    autoApprove: autoApprove === true,
   };
   agentSessions.set(id, session);
 
+  emitActivity(sender, id, "thinking", "Thinking", "Analizando solicitud y seleccionando modelo...");
+
   (async () => {
+    let streamEnded = false;
     try {
       while (session.iteration < MAX_ITERATIONS) {
         session.iteration++;
-        const systemPrompt = systemPromptForMode(session.mode);
+        const systemPrompt = systemPromptForMode(session.mode, { workspacePath: session.workspace });
         const agentMessages = buildAgentMessages(systemPrompt, session.messages);
 
         const result = await callModelStream({
           sender, id,
           model: session.model, baseUrl: session.baseUrl, apiKey: session.apiKey,
           messages: agentMessages, signal: controller.signal,
-          onChunk: (chunk) => { if (chunk.content) sender.send("agent:chunk", id, chunk.content); },
+          onChunk: (chunk) => {
+            if (chunk.content) {
+              notifyStreamingOnce(sender, id);
+              const filtered = stripToolCallBlocks(chunk.content);
+              if (filtered) sender.send("agent:chunk", id, filtered);
+            }
+          },
           endpointPath: session.endpointPath,
           maxTokens: session.maxTokens,
           gatewayMode: session.gatewayMode,
@@ -1206,13 +1330,17 @@ ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages
                 session.maxTokens = sel.model.provider === "vortex_gateway" ? 2048 : 4096;
                 session.gatewayMode = sel.model.provider === "vortex_gateway";
               } else {
+                emitActivity(sender, id, "error", "Error", "Sin proveedor disponible");
                 sender.send("agent:error", id, result.error);
+                streamEnded = true;
                 break;
               }
             }
             continue;
           }
+          emitActivity(sender, id, "error", "Error", "Fallo del modelo");
           sender.send("agent:error", id, result.error);
+          streamEnded = true;
           break;
         }
 
@@ -1220,17 +1348,18 @@ ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages
 
         const toolCalls = parseToolCalls(result.content);
         if (toolCalls.length === 0) {
-          if (result.content.trim()) {
-            session.messages.push({ role: result.role || "assistant", content: result.content });
+          const cleanContent = stripToolCallBlocks(result.content);
+          if (cleanContent.trim()) {
+            session.messages.push({ role: result.role || "assistant", content: cleanContent });
           }
-          sender.send("agent:end", id, false);
-          agentSessions.delete(id);
-          streams.delete(id);
-          return;
-        }
-
-        if (session.mode === "plan") {
-          sender.send("agent:plan", id, result.content);
+          if (session.mode === "plan") {
+            emitActivity(sender, id, "idle", "Completed", "Plan generado");
+            sender.send("agent:plan", id, cleanContent);
+          } else {
+            emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
+            sender.send("agent:end", id, false);
+          }
+          streamEnded = true;
           agentSessions.delete(id);
           streams.delete(id);
           return;
@@ -1238,18 +1367,30 @@ ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages
 
         for (const call of toolCalls) {
           if (controller.signal.aborted) break;
+          emitActivity(sender, id, "running", "Running", toolDetail(call.name, call.arguments));
           sender.send("agent:tool_call", id, call.name, call.arguments);
 
-          const approvalMode = (cfg.settings && cfg.settings.approvalMode === "manual") ? "manual" : "auto";
-          const isManual = approvalMode === "manual";
-          if (isManual) {
+          const needsApproval = !session.autoApprove && !isReadOnlyTool(call.name);
+          if (needsApproval) {
             const pending = { resolve: null, reject: null, aborted: false, tool: call };
             const p = new Promise((res, rej) => { pending.resolve = res; pending.reject = rej; });
             confirmPending.set(id, pending);
+            emitActivity(sender, id, "waiting", "Waiting approval", "Esperando confirmación para " + String(call.name || "herramienta"));
             sender.send("agent:tool_confirm", id, call.name, call.arguments);
-            await p;
-            confirmPending.delete(id);
+            const timeoutId = setTimeout(() => {
+              pending.aborted = true;
+              pending.reject(new Error("Tiempo de espera agotado para aprobación de herramienta"));
+            }, 120000);
+            try {
+              await p;
+            } catch (_) {
+              // Rejected by user or timeout
+            } finally {
+              clearTimeout(timeoutId);
+              confirmPending.delete(id);
+            }
             if (pending.aborted) {
+              emitActivity(sender, id, "cancelled", "Cancelled", "Operación cancelada");
               sender.send("agent:end", id, true);
               agentSessions.delete(id);
               streams.delete(id);
@@ -1260,15 +1401,22 @@ ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages
           const toolResult = executeTool(call.name, call.arguments, session.workspace, session.mode);
           sender.send("agent:tool_result", id, call.name, toolResult);
           session.messages.push({ role: "assistant", content: `TOOL_CALL{"name":"${call.name}","arguments":${JSON.stringify(call.arguments)}}TOOL_CALL` });
-          session.messages.push({ role: "tool", content: JSON.stringify(toolResult), name: call.name });
+          const sessionToolText = (() => { try { return typeof toolResult === "string" ? toolResult : JSON.stringify(toolResult); } catch (_) { return String(toolResult); } })();
+          session.messages.push({ role: "user", content: `Resultado de herramienta (${call.name}):\n${sessionToolText}` });
         }
       }
 
-      if (session.iteration >= MAX_ITERATIONS) {
+      if (!streamEnded) {
+        emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
         sender.send("agent:end", id, false);
+        streamEnded = true;
       }
     } catch (e) {
-      sender.send("agent:error", id, e.message);
+      if (!streamEnded) {
+        emitActivity(sender, id, "error", "Error", e.message);
+        sender.send("agent:error", id, e.message);
+        streamEnded = true;
+      }
     } finally {
       agentSessions.delete(id);
       streams.delete(id);
@@ -1291,20 +1439,25 @@ ipcMain.handle("chat:agent:approve", async (event, { id, plan }) => {
   const sender = event.sender;
   const session = agentSessions.get(id);
   if (!session) {
-    // Create new session from plan
     const cfg = readConfig();
     const active = cfg.models.find((m) => m.id === cfg.activeModelId) || {};
     agentSessions.set(id, {
       messages: [{ role: "user", content: plan }],
-      mode: "Code",
-      workspace: session ? session.workspace : currentWorkspace,
+      mode: "code",
+      workspace: currentWorkspace,
       iteration: 0,
       model: active.models?.[active.activeModel] || "",
       baseUrl: active.baseUrl || "",
       apiKey: active.apiKey || "",
+      endpointPath: "/chat/completions",
+      maxTokens: 4096,
+      gatewayMode: false,
+      useFree: false,
+      tierPreference: 1,
+      autoApprove: true,
     });
   } else {
-    session.mode = "Code";
+    session.mode = "code";
     session.messages.push({ role: "user", content: `PLAN APROBADO:\n${plan}` });
   }
 
@@ -1314,32 +1467,48 @@ ipcMain.handle("chat:agent:approve", async (event, { id, plan }) => {
   streams.set(id, { controller, aborted: false });
 
   (async () => {
+    let streamEnded = false;
+    emitActivity(sender, id, "thinking", "Thinking", "Ejecutando plan aprobado...");
     try {
       while (s.iteration < MAX_ITERATIONS) {
         s.iteration++;
-        const systemPrompt = systemPromptForMode("code");
+        const systemPrompt = systemPromptForMode("code", { workspacePath: s.workspace });
         const agentMessages = buildAgentMessages(systemPrompt, s.messages);
 
         const result = await callModelStream({
           sender, id,
           model: s.model, baseUrl: s.baseUrl, apiKey: s.apiKey,
           messages: agentMessages, signal: controller.signal,
-          onChunk: (chunk) => { if (chunk.content) sender.send("agent:chunk", id, chunk.content); },
+          onChunk: (chunk) => {
+            if (chunk.content) {
+              notifyStreamingOnce(sender, id);
+              const filtered = stripToolCallBlocks(chunk.content);
+              if (filtered) sender.send("agent:chunk", id, filtered);
+            }
+          },
+          endpointPath: s.endpointPath,
+          maxTokens: s.maxTokens,
+          gatewayMode: s.gatewayMode,
         });
 
         if (result.aborted) break;
         if (!result.ok) {
+          emitActivity(sender, id, "error", "Error", "Fallo del modelo");
           sender.send("agent:error", id, result.error);
+          streamEnded = true;
           break;
         }
 
         if (controller.signal.aborted) break;
         const toolCalls = parseToolCalls(result.content);
         if (toolCalls.length === 0) {
-          if (result.content.trim()) {
-            s.messages.push({ role: result.role || "assistant", content: result.content });
+          const cleanContent = stripToolCallBlocks(result.content);
+          if (cleanContent.trim()) {
+            s.messages.push({ role: result.role || "assistant", content: cleanContent });
           }
+          emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
           sender.send("agent:end", id, false);
+          streamEnded = true;
           agentSessions.delete(id);
           streams.delete(id);
           return;
@@ -1347,16 +1516,54 @@ ipcMain.handle("chat:agent:approve", async (event, { id, plan }) => {
 
         for (const call of toolCalls) {
           if (controller.signal.aborted) break;
+          emitActivity(sender, id, "running", "Running", toolDetail(call.name, call.arguments));
           sender.send("agent:tool_call", id, call.name, call.arguments);
-          const toolResult = executeTool(call.name, call.arguments, s.workspace, "code");
+
+          const needsApproval = !s.autoApprove && !isReadOnlyTool(call.name);
+          if (needsApproval) {
+            const pending = { resolve: null, reject: null, aborted: false, tool: call };
+            const p = new Promise((res, rej) => { pending.resolve = res; pending.reject = rej; });
+            confirmPending.set(id, pending);
+            emitActivity(sender, id, "waiting", "Waiting approval", "Esperando confirmación para " + String(call.name || "herramienta"));
+            sender.send("agent:tool_confirm", id, call.name, call.arguments);
+            const timeoutId = setTimeout(() => {
+              pending.aborted = true;
+              pending.reject(new Error("Tiempo de espera agotado para aprobación de herramienta"));
+            }, 120000);
+            try {
+              await p;
+            } catch (_) {
+              // Rejected by user or timeout
+            } finally {
+              clearTimeout(timeoutId);
+              confirmPending.delete(id);
+            }
+            if (pending.aborted) {
+              sender.send("agent:end", id, true);
+              agentSessions.delete(id);
+              streams.delete(id);
+              return;
+            }
+          }
+
+          const toolResult = executeTool(call.name, call.arguments, s.workspace, s.mode);
           sender.send("agent:tool_result", id, call.name, toolResult);
           s.messages.push({ role: "assistant", content: `TOOL_CALL{"name":"${call.name}","arguments":${JSON.stringify(call.arguments)}}TOOL_CALL` });
-          s.messages.push({ role: "tool", content: JSON.stringify(toolResult), name: call.name });
+          const approveToolText = (() => { try { return typeof toolResult === "string" ? toolResult : JSON.stringify(toolResult); } catch (_) { return String(toolResult); } })();
+          s.messages.push({ role: "user", content: `Resultado de herramienta (${call.name}):\n${approveToolText}` });
         }
       }
-      sender.send("agent:end", id, false);
+      if (!streamEnded) {
+        emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
+        sender.send("agent:end", id, false);
+        streamEnded = true;
+      }
     } catch (e) {
-      sender.send("agent:error", id, e.message);
+      if (!streamEnded) {
+        emitActivity(sender, id, "error", "Error", e.message);
+        sender.send("agent:error", id, e.message);
+        streamEnded = true;
+      }
     } finally {
       agentSessions.delete(id);
       streams.delete(id);
@@ -1369,7 +1576,16 @@ ipcMain.handle("chat:agent:approve", async (event, { id, plan }) => {
 // ---------- IPC: sesiones ----------
 ipcMain.handle("session:list", () => {
   const cfg = readConfig();
-  return cfg.sessions || [];
+  return (cfg.sessions || []).map((s) => {
+    let workspace = s.workspace || null;
+    if (!workspace) {
+      try {
+        const record = JSON.parse(fs.readFileSync(sessionPath(s.id), "utf8"));
+        workspace = record.workspace || null;
+      } catch (_) {}
+    }
+    return { id: s.id, title: s.title, updatedAt: s.updatedAt, workspace };
+  });
 });
 
 ipcMain.handle("session:get", (_, id) => {
@@ -1394,7 +1610,7 @@ ipcMain.handle("session:save", (_, session) => {
 
   const cfg = readConfig();
   const existing = cfg.sessions.findIndex((s) => s.id === id);
-  const entry = { id, title: record.title, updatedAt: record.updatedAt };
+  const entry = { id, title: record.title, updatedAt: record.updatedAt, workspace: record.workspace };
   if (existing >= 0) cfg.sessions[existing] = entry;
   else cfg.sessions.unshift(entry);
   writeConfig(cfg);
@@ -1410,7 +1626,8 @@ ipcMain.handle("session:delete", (_, id) => {
 });
 
 ipcMain.handle("session:rename", (_, { id, title }) => {
-  const safeTitle = String(title || "").trim().slice(0, 60);
+  if (typeof title !== "string") return { ok: false, error: "Título inválido" };
+  const safeTitle = title.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 80);
   if (!safeTitle) return { ok: false, error: "Título vacío" };
   try {
     const record = JSON.parse(fs.readFileSync(sessionPath(id), "utf8"));
@@ -1471,7 +1688,7 @@ ipcMain.handle("chats:create", async (_, { title, workspacePath }) => {
   fs.writeFileSync(sessionPath(id), JSON.stringify(record, null, 2), "utf8");
   const cfg = readConfig();
   const existing = cfg.sessions.findIndex((s) => s.id === id);
-  const entry = { id, title: record.title, updatedAt: record.updatedAt };
+  const entry = { id, title: record.title, updatedAt: record.updatedAt, workspace: record.workspace };
   if (existing >= 0) cfg.sessions[existing] = entry;
   else cfg.sessions.unshift(entry);
   writeConfig(cfg);
@@ -1549,9 +1766,41 @@ ipcMain.handle("shell:openExternal", async (_, url) => {
   await shell.openExternal(url);
 });
 
-// ---------- IPC: app version ----------
-ipcMain.handle("app:version", () => {
-  return app.getVersion();
+// ---------- IPC: update background download ----------
+ipcMain.handle("update:startBackgroundDownload", async (_, opts) => {
+  const url = String(opts?.url || "");
+  if (!/^https:\/\/github\.com\/yurgenmasso\/vortex-gravity\/releases\/download\//.test(url)) {
+    return { ok: false, error: "URL no permitida" };
+  }
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return { ok: false, error: "Descarga fallida" };
+    const buf = Buffer.from(await res.arrayBuffer());
+    const tmp = path.join(app.getPath("temp"), "vortex-update.exe");
+    fs.writeFileSync(tmp, buf);
+    if (mainWindow) mainWindow.webContents.send("update:ready", { path: tmp });
+    return { ok: true, path: tmp };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle("update:installForegroundUpdate", async (_, opts) => {
+  const url = String(opts?.url || "");
+  if (!/^https:\/\/github\.com\/yurgenmasso\/vortex-gravity\/releases\/download\//.test(url)) {
+    return { ok: false, error: "URL no permitida" };
+  }
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return { ok: false, error: "Descarga fallida" };
+    const buf = Buffer.from(await res.arrayBuffer());
+    const tmp = path.join(app.getPath("temp"), "vortex-update-fg.exe");
+    fs.writeFileSync(tmp, buf);
+    if (mainWindow) mainWindow.webContents.send("update:ready", { path: tmp });
+    return { ok: true, path: tmp };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
 });
 
 // ---------- IPC: clipboard write-only ----------

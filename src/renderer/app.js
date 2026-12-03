@@ -1,4 +1,4 @@
-import { initChat, setConfig, loadSession, newSession, createErrorMessage, exportSessionMd, copySessionSummary, refreshSessionList } from "./chat.js";
+import { initChat, setConfig, loadSession, newSession, createErrorMessage, exportSessionMd, copySessionSummary, refreshSessionList, updateBreadcrumb, setSessionTitle } from "./chat.js";
 import { initTabs, switchToTab, addTab, getTabs, getActiveTab, setActiveWorkspace, addTerminalTabExported } from "./tabs.js";
 import { openSettings, init as initSettings } from "./settings.js";
 
@@ -8,12 +8,16 @@ const $ = (id) => document.getElementById(id);
 const sidebar = $("sidebar");
 const settingsBtn = $("sb-settings");
 const wsNew = $("ws-new-session");
+const wsAddProject = $("ws-add-project");
 const wsSearch = $("ws-search");
 const projectsSearch = $("sb-projects-search");
 const projectsList = $("projects-list");
 const updateBar = $("update-bar");
 const updateMsg = $("update-msg");
-const updateDescBtn = $("update-desc");
+const updateBgBtn = $("update-bg");
+const updateFgBtn = $("update-fg");
+const updateProgress = $("update-progress");
+const updateRestartBtn = $("update-restart");
 const updateCloseBtn = $("update-close");
 
 // Diálogos de sesión
@@ -74,6 +78,7 @@ async function boot() {
 
   await loadWorkspaces();
   await loadSessions();
+  updateBreadcrumb();
 
   settingsBtn?.addEventListener("click", () => openSettings());
   initSettings();
@@ -99,6 +104,19 @@ async function boot() {
   });
 
   wsNew?.addEventListener("click", async () => {
+    const res = await ogApi.workspace.add();
+    if (res) {
+      activeWorkspace = res.path;
+      await ogApi.workspace.setActive({ path: res.path });
+      setActiveWorkspace(res.path);
+      await loadWorkspaces();
+      await loadSessions();
+      renderSidebar();
+      switchToTab("agent");
+    }
+  });
+
+  wsAddProject?.addEventListener("click", async () => {
     const res = await ogApi.workspace.add();
     if (res) {
       activeWorkspace = res.path;
@@ -178,15 +196,18 @@ function renderSidebar() {
     return;
   }
 
-  // Agrupar sesiones por workspace
+  // Agrupar sesiones por workspace (clave normalizada para evitar mismatch de separadores/mayúsculas)
   const byWs = new Map();
   const orphanSessions = [];
+  const activeId = window._activeSessionId || null;
   for (const s of sessions) {
-    const ws = s.workspace || null;
     if (!matchesQuery(s.title)) continue;
+    // La sesión activa con workspace aún sin asignar se vincula al proyecto activo.
+    const ws = s.workspace || (s.id === activeId ? activeWorkspace : null);
     if (ws && visibleWorkspaces.some((w) => normalizeWorkspaceKey(w.path) === normalizeWorkspaceKey(ws))) {
-      if (!byWs.has(ws)) byWs.set(ws, []);
-      byWs.get(ws).push(s);
+      const key = normalizeWorkspaceKey(ws);
+      if (!byWs.has(key)) byWs.set(key, []);
+      byWs.get(key).push(s);
     } else {
       orphanSessions.push(s);
     }
@@ -237,14 +258,7 @@ function renderSidebar() {
     btnAdd.textContent = "+";
     btnAdd.addEventListener("click", async (e) => {
       e.stopPropagation();
-      activeWorkspace = w.path;
-      await ogApi.workspace.setActive({ path: w.path });
-      setActiveWorkspace(w.path);
-      await ogApi.chats.create({ title: "Nuevo chat", workspacePath: w.path });
-      await loadWorkspaces();
-      await loadSessions();
-      renderSidebar();
-      switchToTab("agent");
+      await createAndActivateChat(w.path, projectEl);
     });
     actions.appendChild(btnAdd);
 
@@ -263,7 +277,7 @@ function renderSidebar() {
 
     const sessionsEl = document.createElement("div");
     sessionsEl.className = "project-sessions";
-    const projSessions = sortSessions(byWs.get(w.path) || []);
+    const projSessions = sortSessions(byWs.get(normalizeWorkspaceKey(w.path)) || []);
     if (projSessions.length === 0) {
       const empty = document.createElement("div");
       empty.className = "session-empty";
@@ -294,8 +308,8 @@ function renderSidebar() {
     projectsList.appendChild(projectEl);
   }
 
-  // Sesiones sin proyecto (huérfanas) bajo "Sin proyecto"
-  const visibleOrphans = orphanSessions.filter((s) => matchesQuery(s.title));
+  // Sesiones sin proyecto (huérfanas) bajo "Sin proyecto" — solo si tienen mensajes reales
+  const visibleOrphans = orphanSessions.filter((s) => matchesQuery(s.title) && Array.isArray(s.messages) && s.messages.length > 0);
   if (visibleOrphans.length > 0) {
     const projectEl = document.createElement("div");
     projectEl.className = "project";
@@ -395,23 +409,72 @@ function formatCompactTime(ts) {
 }
 
 async function createNewChat(workspacePath) {
-  const id = crypto.randomUUID();
-  const now = Date.now();
-  const session = {
-    id,
-    title: "Nuevo chat",
-    updatedAt: now,
-    messages: [],
-    workspace: workspacePath || null,
-  };
-  const res = await ogApi.session.save(session);
-  const newId = res.id || id;
+  let wsPath = workspacePath || activeWorkspace;
+  if (!wsPath && workspaces.length > 0) {
+    wsPath = workspaces[0].path;
+  }
+  if (!wsPath) {
+    const res = await ogApi.workspace.add();
+    if (!res) return;
+    wsPath = res.path;
+  }
+  await createAndActivateChat(wsPath, null);
+}
+
+async function createAndActivateChat(wsPath, projectEl) {
+  activeWorkspace = wsPath;
+  await ogApi.workspace.setActive({ path: wsPath });
+  setActiveWorkspace(wsPath);
+  if (projectEl) projectEl.classList.remove("project-collapsed");
+  const res = await ogApi.chats.create({ title: "Nuevo chat", workspacePath: wsPath });
+  const newId = res.id;
+  window._activeSessionId = newId;
   await loadWorkspaces();
   await loadSessions();
   renderSidebar();
   const sess = await ogApi.session.get(newId);
   if (sess) loadSession(sess);
   switchToTab("agent");
+  startInlineRename(newId, wsPath);
+  const composer = $("composer-input");
+  if (composer) composer.focus();
+}
+
+function startInlineRename(sessionId, wsPath) {
+  const item = projectsList.querySelector(`.session-item[data-id="${sessionId}"]`);
+  if (!item) return;
+  const titleEl = item.querySelector(".s-title");
+  if (!titleEl) return;
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "s-title-input";
+  input.value = titleEl.textContent || "Nuevo chat";
+  input.maxLength = 80;
+  titleEl.replaceWith(input);
+  input.focus();
+  input.select();
+  let saved = false;
+  const save = async () => {
+    if (saved) return;
+    saved = true;
+    const val = input.value.trim();
+    try {
+      if (val) {
+        await ogApi.session.rename({ id: sessionId, title: val });
+      }
+      await loadSessions();
+      renderSidebar();
+      const current = await ogApi.session.get(sessionId);
+      if (current && current.id === window._activeSessionId) {
+        setSessionTitle(current.title);
+      }
+    } catch (_) {}
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); save(); }
+    if (e.key === "Escape") { e.preventDefault(); saved = true; renderSidebar(); }
+  });
+  input.addEventListener("blur", () => save());
 }
 
 function onConfigChange(cfg) {
@@ -461,10 +524,14 @@ function openProjectMenu(w, anchorBtn) {
     menu.appendChild(item);
   };
 
-  makeItem("Quitar de la lista (no borra archivos)", async () => {
+  makeItem("Nueva conversación", async () => {
+    await createAndActivateChat(w.path, null);
+  });
+  makeItem("Quitar proyecto (no borra archivos)", async () => {
     await ogApi.workspace.remove({ id: w.id });
     await loadWorkspaces();
     await loadSessions();
+    updateBreadcrumb();
     renderSidebar();
   });
 
@@ -501,7 +568,7 @@ function openSessionMenu(id, title, anchorBtn, wsPath) {
     menu.appendChild(item);
   };
 
-  makeItem("Renombrar", () => openRename(id, title));
+  makeItem("Renombrar", () => startInlineRename(id, wsPath));
   makeItem("Exportar a Markdown…", async () => {
     await exportSessionMd(id);
   });
@@ -643,22 +710,68 @@ async function checkForUpdates() {
     const latest = data.tag_name || data.name || "";
     const version = cleanSemver(latest);
     if (!version || !semverGt(version, current)) return;
-    const hasExeAsset = Array.isArray(data.assets) && data.assets.some((a) => {
+async function checkForUpdates() {
+  try {
+    const current = await ogApi.app.version();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    const res = await fetch("https://api.github.com/repos/yurgenmasso/vortex-gravity/releases/latest", {
+      headers: { Accept: "application/vnd.github+json" },
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    if (!res.ok) return;
+    const data = await res.json();
+    const latest = data.tag_name || data.name || "";
+    const version = cleanSemver(latest);
+    if (!version || !semverGt(version, current)) return;
+    const asset = Array.isArray(data.assets) ? data.assets.find((a) => {
       const name = String(a.name || "");
       const url = String(a.browser_download_url || "");
       return name.endsWith(".exe")
         && name.includes(version)
         && url.startsWith("https://github.com/yurgenmasso/vortex-gravity/releases/download/");
-    });
-    if (!hasExeAsset) return;
+    }) : null;
+    if (!asset) return;
+    const downloadUrl = asset.browser_download_url;
     updateMsg.textContent = `Nueva versión v${version} disponible`;
     updateBar.style.display = "flex";
-    updateDescBtn.onclick = () => {
-      ogApi.shell.openExternal("https://github.com/yurgenmasso/vortex-gravity/releases/latest");
+    if (updateProgress) updateProgress.style.display = "none";
+    if (updateRestartBtn) updateRestartBtn.style.display = "none";
+
+    updateBgBtn.onclick = async () => {
+      try {
+        updateBgBtn.disabled = true;
+        if (updateProgress) { updateProgress.style.display = "inline"; updateProgress.textContent = "Descargando en segundo plano... 0%"; }
+        await ogApi.update.startBackgroundDownload({ url: downloadUrl });
+        if (ogApi.update.onUpdateProgress) {
+          ogApi.update.onUpdateProgress((p) => {
+            if (updateProgress) updateProgress.textContent = `Descargando en segundo plano... ${p.percent || 0}%`;
+          });
+        }
+      } catch (e) {
+        updateBgBtn.disabled = false;
+      }
     };
+
+    updateFgBtn.onclick = async () => {
+      try {
+        updateFgBtn.disabled = true;
+        if (updateProgress) { updateProgress.style.display = "inline"; updateProgress.textContent = "Descargando... 0%"; }
+        await ogApi.update.installForegroundUpdate({ url: downloadUrl });
+        if (updateRestartBtn) updateRestartBtn.style.display = "inline-flex";
+      } catch (e) {
+        updateFgBtn.disabled = false;
+      }
+    };
+
     updateCloseBtn.onclick = () => {
       updateBar.style.display = "none";
     };
+  } catch (_) {
+    // silencioso
+  }
+}
   } catch (_) {
     // silencioso
   }

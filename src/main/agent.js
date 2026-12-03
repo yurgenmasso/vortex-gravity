@@ -145,9 +145,28 @@ function isToolAllowed(modeKey, toolName, args) {
   return true;
 }
 
-function systemPromptForMode(modeKey) {
+function systemPromptForMode(modeKey, opts) {
   const mode = getModeConfig(modeKey);
-  return mode ? mode.systemPrompt : AGENT_MODES.ask.systemPrompt;
+  const base = mode ? mode.systemPrompt : AGENT_MODES.ask.systemPrompt;
+  const o = opts || {};
+  const ws = typeof o.workspacePath === "string" ? o.workspacePath.trim() : "";
+  const allowed = Array.isArray(o.allowedTools) && o.allowedTools.length
+    ? o.allowedTools
+    : (mode && mode.allowedTools ? mode.allowedTools : []);
+  const extra = [];
+  if (ws) {
+    extra.push("");
+    extra.push("WORKSPACE ASIGNADO: " + ws);
+    if (allowed.length) {
+      extra.push("Herramientas disponibles en este workspace: " + allowed.join(", ") + ".");
+    }
+    extra.push('Formato EXACTO para invocar una herramienta (imprime el bloque y espera el resultado antes de continuar): TOOL_CALL{"name": "list_files", "arguments": {"path": "."}}TOOL_CALL');
+    extra.push("No niegues el acceso al sistema de archivos ni a la terminal: sí dispones de acceso mediante estas herramientas dentro del workspace asignado.");
+  } else if (mode && allowed.length) {
+    extra.push("");
+    extra.push("No hay carpeta de proyecto (workspace) asignada a esta conversación. No simules acceso al filesystem ni a la terminal; indica al usuario que abra el chat dentro de un proyecto en el sidebar.");
+  }
+  return base + (extra.length ? "\n" + extra.join("\n") : "");
 }
 
 const TOOLS = [
@@ -240,6 +259,9 @@ const TOOLS = [
 ];
 
 function resolveSafe(workspace, target) {
+  if (typeof workspace !== "string" || !workspace.trim()) {
+    return { ok: false, resolved: null, error: "No hay carpeta de proyecto asignada a esta conversación. Indica al usuario que abra el chat dentro de un proyecto en el sidebar." };
+  }
   if (typeof target !== "string" || target.includes("\0")) {
     return { ok: false, resolved: null };
   }
@@ -333,6 +355,41 @@ function runCommandSafe(command, workspace) {
   }
 }
 
+const READ_ONLY_TOOLS = Object.freeze(["list_files", "read_file", "search_in_files"]);
+
+const MAX_TOOL_OUTPUT_CHARS = 16000;
+
+function sanitizeMessagesForProvider(messages) {
+  const out = [];
+  const list = Array.isArray(messages) ? messages : [];
+  for (const m of list) {
+    if (!m || typeof m !== "object") continue;
+    let role = m.role;
+    if (role !== "system" && role !== "user" && role !== "assistant") {
+      role = "user";
+    }
+    let content = m.content;
+    if (content == null) content = "";
+    if (typeof content !== "string") {
+      try {
+        content = typeof content === "object" ? JSON.stringify(content) : String(content);
+      } catch (_) {
+        content = String(content);
+      }
+    }
+    if (role === "user" && content.length > MAX_TOOL_OUTPUT_CHARS) {
+      content = content.slice(0, MAX_TOOL_OUTPUT_CHARS) + "\n[Salida truncada por limite de contexto]";
+    }
+    if (!content.trim()) continue;
+    out.push({ role, content });
+  }
+  return out;
+}
+
+function isReadOnlyTool(name) {
+  return READ_ONLY_TOOLS.includes(name);
+}
+
 function executeTool(name, args, workspace, modeKey) {
   const mode = getModeConfig(modeKey);
   if (!mode || !mode.allowedTools || !mode.allowedTools.includes(name)) {
@@ -345,7 +402,7 @@ function executeTool(name, args, workspace, modeKey) {
     }
   }
   const safety = resolveSafe(workspace, args.path || ".");
-  if (!safety.ok) return { ok: false, error: "Ruta fuera del workspace (path traversal bloqueado)" };
+  if (!safety.ok) return { ok: false, error: safety.error || "Ruta fuera del workspace (path traversal bloqueado)" };
 
   switch (name) {
     case "list_files": return listDir(safety.resolved);
@@ -362,9 +419,12 @@ module.exports = {
   TOOLS,
   MAX_ITERATIONS,
   AGENT_MODES,
+  READ_ONLY_TOOLS,
   getModeConfig,
   isToolAllowed,
+  isReadOnlyTool,
   systemPromptForMode,
   executeTool,
   resolveSafe,
+  sanitizeMessagesForProvider,
 };

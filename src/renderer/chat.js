@@ -4,6 +4,7 @@ import { openSettings } from "./settings.js";
 const $ = (id) => document.getElementById(id);
 const messagesEl = $("messages");
 const welcomeEl = $("welcome");
+const wlProjectEl = $("wl-project");
 const messagesWrap = $("messages-wrap");
 const composerInput = $("composer-input");
 const sendBtn = $("cb-send");
@@ -20,6 +21,111 @@ const sbTokensIn = $("sb-tokens-in");
 const sbTokensOut = $("sb-tokens-out");
 const cbAutoBtn = $("cb-auto");
 const cbAutoLabel = $("cb-auto-label");
+const activityBar = $("activity-bar");
+const activityIcon = $("activity-icon");
+const activityLabel = $("activity-label");
+const activityDetail = $("activity-detail");
+const activityTime = $("activity-time");
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+let activityStart = 0;
+let activityRaf = 0;
+let activityPhase = "idle";
+
+function makeSvg(tag, attrs) {
+  const el = document.createElementNS(SVG_NS, tag);
+  if (attrs) {
+    for (const k in attrs) el.setAttribute(k, attrs[k]);
+  }
+  return el;
+}
+
+function setActivityIcon(phase) {
+  activityIcon.textContent = "";
+  activityIcon.classList.remove("spin", "pulse");
+  if (phase === "thinking") {
+    activityIcon.classList.add("pulse");
+    activityIcon.appendChild(makeSvg("circle", { cx: "8", cy: "8", r: "6", fill: "none", stroke: "currentColor", "stroke-width": "2" }));
+  } else if (phase === "streaming") {
+    activityIcon.classList.add("spin");
+    activityIcon.appendChild(makeSvg("path", { d: "M8 2a6 6 0 1 1-6 6", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round" }));
+  } else if (phase === "running") {
+    activityIcon.classList.add("spin");
+    activityIcon.appendChild(makeSvg("circle", { cx: "8", cy: "8", r: "5", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-dasharray": "3 3" }));
+  } else if (phase === "waiting") {
+    activityIcon.classList.add("pulse");
+    activityIcon.appendChild(makeSvg("circle", { cx: "8", cy: "8", r: "6", fill: "none", stroke: "currentColor", "stroke-width": "2" }));
+    activityIcon.appendChild(makeSvg("line", { x1: "8", y1: "5", x2: "8", y2: "8", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round" }));
+  } else if (phase === "error") {
+    activityIcon.appendChild(makeSvg("line", { x1: "4", y1: "4", x2: "12", y2: "12", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round" }));
+    activityIcon.appendChild(makeSvg("line", { x1: "12", y1: "4", x2: "4", y2: "12", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round" }));
+  } else if (phase === "cancelled") {
+    activityIcon.appendChild(makeSvg("circle", { cx: "8", cy: "8", r: "6", fill: "none", stroke: "currentColor", "stroke-width": "2" }));
+  } else {
+    activityIcon.appendChild(makeSvg("path", { d: "M3 8l3 3 7-7", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" }));
+  }
+}
+
+function tickActivity() {
+  if (!activityStart || activityPhase === "idle" || activityPhase === "error" || activityPhase === "cancelled") {
+    activityRaf = 0;
+    return;
+  }
+  const secs = (Date.now() - activityStart) / 1000;
+  activityTime.textContent = secs.toFixed(1) + "s";
+  activityRaf = requestAnimationFrame(tickActivity);
+}
+
+export function setActivity(payload) {
+  if (!payload || !activityBar) return;
+  const phase = String(payload.phase || "idle");
+  if (payload.sessionId && state.abortId && payload.sessionId !== state.abortId) return;
+  activityPhase = phase;
+  if (phase === "thinking") {
+    activityStart = Date.now();
+  }
+  if (phase === "idle") {
+    activityLabel.textContent = payload.label || "Completed";
+    activityDetail.textContent = payload.detail || "";
+    activityTime.textContent = activityStart ? ((Date.now() - activityStart) / 1000).toFixed(1) + "s" : "";
+    setActivityIcon("idle");
+    activityBar.classList.remove("hidden");
+    if (activityRaf) cancelAnimationFrame(activityRaf);
+    activityRaf = 0;
+    window.setTimeout(() => {
+      if (activityPhase === "idle") activityBar.classList.add("hidden");
+    }, 2500);
+    return;
+  }
+  if (phase === "error" || phase === "cancelled") {
+    activityLabel.textContent = payload.label || (phase === "error" ? "Error" : "Cancelled");
+    activityDetail.textContent = payload.detail || "";
+    setActivityIcon(phase);
+    activityBar.classList.remove("hidden");
+    if (activityRaf) cancelAnimationFrame(activityRaf);
+    activityRaf = 0;
+    window.setTimeout(() => {
+      if (activityPhase === phase) activityBar.classList.add("hidden");
+    }, 4000);
+    return;
+  }
+  activityLabel.textContent = payload.label || phase;
+  activityDetail.textContent = payload.detail || "";
+  setActivityIcon(phase);
+  activityBar.classList.remove("hidden");
+  if (!activityRaf) activityRaf = requestAnimationFrame(tickActivity);
+}
+
+export function resetActivity() {
+  activityPhase = "idle";
+  activityStart = 0;
+  activityTime.textContent = "";
+  activityLabel.textContent = "";
+  activityDetail.textContent = "";
+  if (activityRaf) cancelAnimationFrame(activityRaf);
+  activityRaf = 0;
+  if (activityBar) activityBar.classList.add("hidden");
+}
 
 let state = {
   ogApi: null,
@@ -46,6 +152,7 @@ let state = {
   modelsCatalog: [],
   favModels: new Set(),
   approvalMode: "auto",
+  sessionTitle: null,
 };
 
 /* ============ Init ============ */
@@ -59,7 +166,7 @@ export function initChat(ogApi) {
   composerInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      sendMessage();
+      Promise.resolve(sendMessage()).catch(() => {});
     }
     autoResize(composerInput);
   });
@@ -154,6 +261,21 @@ export function initChat(ogApi) {
     if (modelPop && !modelPop.contains(e.target) && !autoFreeBtn.contains(e.target)) modelPop.remove();
   });
 
+  // ---------- Errores controlados del proceso principal ----------
+  if (ogApi.runtime && typeof ogApi.runtime.onError === "function") {
+    ogApi.runtime.onError((payload) => {
+      try {
+        const m = payload && payload.message ? payload.message : "desconocido";
+        createErrorMessage("Error controlado: " + esc(m));
+      } catch (_) {}
+    });
+  }
+
+  // ---------- Barra de actividad en vivo ----------
+  if (ogApi.chat && typeof ogApi.chat.onActivity === "function") {
+    ogApi.chat.onActivity((payload) => setActivity(payload));
+  }
+
   // ---------- Streaming estándar ----------
   ogApi.chat.onChunk((id, chunk) => {
     if (id !== state.abortId) return;
@@ -173,8 +295,10 @@ export function initChat(ogApi) {
   // ---------- Agente multipaso ----------
   ogApi.chat.onAgentChunk((id, text) => {
     if (id !== state.abortId) return;
+    const filtered = typeof text === "string" ? text.replace(/TOOL_CALL\{[\s\S]*?\}TOOL_CALL/g, "") : text;
+    if (!filtered) return;
     ensureAgentAssistant(id);
-    appendAgentText(id, text);
+    appendAgentText(id, filtered);
     scrollBottom();
   });
   ogApi.chat.onAgentToolCall((id, name, args) => {
@@ -292,81 +416,99 @@ function renderAttachments() {
 
 /* ============ Envío de mensaje ============ */
 async function sendMessage() {
-  const text = composerInput.value.trim();
-  if ((!text && state.attachments.length === 0) || state.streaming) return;
-
-  // Si no hay modelo activo ni Auto Free, error visible
-  if (!state.activeModel && !state.autoFree) {
-    createErrorMessage("Selecciona un modelo en el compositor antes de enviar.");
-    return;
-  }
-
-  // Si no hay chat abierto, crear uno automáticamente
-  if (!state.sessionId) {
-    await appCreateNewChat();
-    if (!state.sessionId) return;
-  }
-
-  // Construir contenido del mensaje (texto + adjuntos)
-  const contentParts = [];
-  if (text) contentParts.push({ type: "text", text });
-  for (const a of state.attachments) {
-    if (a.type.startsWith("image/")) {
-      contentParts.push({ type: "image_url", image_url: { url: a.dataUrl } });
-    } else {
-      contentParts.push({ type: "text", text: `\n[Archivo adjunto: ${a.name}]\n${a.dataUrl}\n` });
+  let streamingStarted = false;
+  try {
+    if (!state.ogApi) {
+      createErrorMessage("API no disponible en el renderizador.");
+      return;
     }
+    const text = composerInput.value.trim();
+    if ((!text && state.attachments.length === 0) || state.streaming) return;
+
+    // Si no hay modelo activo ni Auto Free, error visible
+    if (!state.activeModel && !state.autoFree) {
+      createErrorMessage("Selecciona un modelo en el compositor antes de enviar.");
+      return;
+    }
+
+    // Si no hay chat abierto, crear uno automáticamente
+    if (!state.sessionId) {
+      await appCreateNewChat();
+      if (!state.sessionId) return;
+    }
+
+    // Construir contenido del mensaje (texto + adjuntos)
+    const contentParts = [];
+    if (text) contentParts.push({ type: "text", text });
+    for (const a of state.attachments) {
+      if (a.type.startsWith("image/")) {
+        contentParts.push({ type: "image_url", image_url: { url: a.dataUrl } });
+      } else {
+        contentParts.push({ type: "text", text: `\n[Archivo adjunto: ${a.name}]\n${a.dataUrl}\n` });
+      }
+    }
+
+    const userText = text || `[${state.attachments.length} archivo(s) adjunto(s)]`;
+
+    composerInput.value = "";
+    composerInput.style.height = "auto";
+    state.attachments = [];
+    renderAttachments();
+
+    addMessage("user", userText);
+
+    const messages = [{ role: "user", content: text }];
+    let payloadModel = state.activeModel ? (state.activeModel.models?.[state.activeModel.activeModel] || state.activeModel.activeModel || "") : "";
+    let payloadProfileId = state.activeModel ? state.activeModel.id : null;
+    let useFree = false;
+    let tierPreference = 1;
+    if (state.autoFree) {
+      useFree = true;
+      tierPreference = state.autoFree.tier;
+    }
+
+    const payload = {
+      id: state.sessionId || crypto.randomUUID(),
+      model: payloadModel,
+      modelProfileId: payloadProfileId,
+      useFree,
+      tierPreference,
+      messages,
+      mode: state.mode,
+      workspace: state.workspace,
+      autoApprove: state.approvalMode === "auto",
+      attachments: state.attachments.slice(),
+    };
+
+    const tokens = Math.ceil((text || "").length / 4);
+    state.sessionTokens += tokens;
+    updateConsumption();
+
+    state.streaming = true;
+    streamingStarted = true;
+    state.abortId = payload.id;
+    state.agentPendingId = null;
+    sendBtn.classList.add("stop");
+    sendBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="23" y1="4" x2="1" y2="20"></line><line x1="1" y1="4" x2="23" y2="20"></line></svg>';
+    sendBtn.title = "Detener";
+
+    const promise = state.mode === "Ask"
+      ? state.ogApi.chat.stream(payload)
+      : state.ogApi.chat.agent(payload);
+
+    promise.catch((err) => {
+      finishStreaming(false, err && err.message ? err.message : String(err));
+    });
+  } catch (err) {
+    try {
+      createErrorMessage("Error al enviar: " + esc(err && err.message ? err.message : String(err)));
+    } catch (_) {}
+    if (streamingStarted) {
+      try { finishStreaming(true); } catch (_) {}
+    }
+  } finally {
+    // El ciclo de vida del streaming lo gobiernan los eventos agent:*; aquí no se limpia.
   }
-
-  const userText = text || `[${state.attachments.length} archivo(s) adjunto(s)]`;
-
-  composerInput.value = "";
-  composerInput.style.height = "auto";
-  state.attachments = [];
-  renderAttachments();
-
-  addMessage("user", userText);
-
-  const messages = [{ role: "user", content: text }];
-  let payloadModel = state.activeModel ? (state.activeModel.models?.[state.activeModel.activeModel] || state.activeModel.activeModel || "") : "";
-  let payloadProfileId = state.activeModel ? state.activeModel.id : null;
-  let useFree = false;
-  let tierPreference = 1;
-  if (state.autoFree) {
-    useFree = true;
-    tierPreference = state.autoFree.tier;
-  }
-
-  const payload = {
-    id: state.sessionId || crypto.randomUUID(),
-    model: payloadModel,
-    modelProfileId: payloadProfileId,
-    useFree,
-    tierPreference,
-    messages,
-    mode: state.mode,
-    workspace: state.workspace,
-    attachments: state.attachments.slice(),
-  };
-
-  const tokens = Math.ceil((text || "").length / 4);
-  state.sessionTokens += tokens;
-  updateConsumption();
-
-  state.streaming = true;
-  state.abortId = payload.id;
-  state.agentPendingId = null;
-  sendBtn.classList.add("stop");
-  sendBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="23" y1="4" x2="1" y2="20"></line><line x1="1" y1="4" x2="23" y2="20"></line></svg>';
-  sendBtn.title = "Detener";
-
-  const promise = state.mode === "Ask"
-    ? state.ogApi.chat.stream(payload)
-    : state.ogApi.chat.agent(payload);
-
-  promise.catch((err) => {
-    finishStreaming(false, err.message || String(err));
-  });
 }
 
 /* ============ Sesiones ============ */
@@ -378,7 +520,7 @@ async function appCreateNewChat() {
     title: "Nuevo chat",
     updatedAt: now,
     messages: [],
-    workspace: null,
+    workspace: state.workspace || null,
   };
   try {
     const res = await state.ogApi.session.save(session);
@@ -392,11 +534,73 @@ async function appCreateNewChat() {
   }
 }
 
+export function updateBreadcrumb() {
+  if (!tbTitle) return;
+  tbTitle.textContent = "";
+  const projectName = state.workspace ? (state.workspace.split(/[\\/]/).pop() || state.workspace) : null;
+  let sessionTitle = state.sessionTitle;
+  if (sessionTitle) {
+    sessionTitle = String(sessionTitle);
+    if (sessionTitle.includes("\u203a")) {
+      sessionTitle = sessionTitle.split("\u203a").pop().trim();
+    }
+    if (projectName) {
+      let guard = 0;
+      while (sessionTitle && guard < 8 && (sessionTitle === projectName || sessionTitle.indexOf(projectName) === 0)) {
+        sessionTitle = sessionTitle.slice(projectName.length).replace(/^[\s>\u203a]+/, "").trim();
+        guard++;
+      }
+    }
+  }
+  if (projectName) {
+    const icon = document.createElement("span");
+    icon.className = "breadcrumb-icon";
+    icon.appendChild(makeSvg("svg", { width: "14", height: "14", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" }));
+    icon.firstChild.appendChild(makeSvg("path", { d: "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3-2 3z" }));
+    tbTitle.appendChild(icon);
+    const projSpan = document.createElement("span");
+    projSpan.className = "breadcrumb-project";
+    projSpan.textContent = projectName;
+    tbTitle.appendChild(projSpan);
+    if (sessionTitle && sessionTitle !== "Nuevo chat" && sessionTitle !== "Sin sesión" && sessionTitle !== projectName) {
+      const sep = document.createElement("span");
+      sep.className = "breadcrumb-sep";
+      sep.textContent = "›";
+      tbTitle.appendChild(sep);
+      const convSpan = document.createElement("span");
+      convSpan.className = "breadcrumb-conv";
+      convSpan.textContent = sessionTitle;
+      tbTitle.appendChild(convSpan);
+    }
+  } else {
+    tbTitle.textContent = sessionTitle || "Sin sesión";
+  }
+  if (wlProjectEl) {
+    if (projectName) {
+      wlProjectEl.textContent = "Proyecto: " + projectName;
+      wlProjectEl.style.display = "block";
+    } else {
+      wlProjectEl.textContent = "";
+      wlProjectEl.style.display = "none";
+    }
+  }
+}
+
+export function setSessionTitle(title) {
+  if (title == null) return;
+  const t = String(title).replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 80);
+  if (!t) return;
+  state.sessionTitle = t;
+  updateBreadcrumb();
+}
+
 export function loadSession(session) {
   state.sessionId = session.id;
   state.workspace = session.workspace || null;
+  state.sessionTitle = session.title || "Nuevo chat";
   window._activeSessionId = session.id;
-  tbTitle.textContent = session.title || "Sesión";
+  updateBreadcrumb();
+  resetActivity();
   messagesEl.innerHTML = "";
   welcomeEl.style.display = "none";
   messagesWrap.classList.remove("hidden");
@@ -408,17 +612,19 @@ export function loadSession(session) {
 export function newSession() {
   state.sessionId = null;
   state.workspace = null;
+  state.sessionTitle = null;
   state.abortId = null;
   state.streaming = false;
   state.agentPendingId = null;
   state.attachments = [];
   state.sessionTokens = 0;
+  resetActivity();
   updateConsumption();
   renderAttachments();
   messagesEl.innerHTML = "";
   welcomeEl.style.display = "flex";
   messagesWrap.classList.add("hidden");
-  tbTitle.textContent = "Sin sesión";
+  updateBreadcrumb();
 }
 
 /* ============ Renderizado de mensajes ============ */
@@ -449,13 +655,29 @@ function ensureAgentAssistant(id) {
   return el;
 }
 
+const lastMsgRender = new WeakMap();
+function throttledRender(content, text) {
+  content.textContent = text;
+  const now = Date.now();
+  const last = lastMsgRender.get(content) || 0;
+  if (now - last >= 60) {
+    lastMsgRender.set(content, now);
+    content.innerHTML = markdown(text);
+  }
+}
+function finalizeMessageRender() {
+  messagesEl.querySelectorAll(".msg-content").forEach((c) => {
+    const text = c.textContent || "";
+    if (text) c.innerHTML = markdown(text);
+  });
+}
+
 function appendAssistantText(text) {
   const el = ensureAssistantMessage();
   const content = el.querySelector(".msg-content");
   const typing = el.querySelector(".typing");
   if (typing) typing.remove();
-  content.textContent = (content.textContent || "") + text;
-  content.innerHTML = markdown(content.textContent);
+  throttledRender(content, (content.textContent || "") + text);
   state.sessionTokensOut += Math.ceil((text || "").length / 4);
   updateConsumption();
   updateStatusBar();
@@ -465,8 +687,7 @@ function appendAssistantText(text) {
 function appendAgentText(id, text) {
   const el = ensureAgentAssistant(id);
   const content = el.querySelector(".msg-content");
-  content.textContent = (content.textContent || "") + text;
-  content.innerHTML = markdown(content.textContent);
+  throttledRender(content, (content.textContent || "") + text);
   state.sessionTokensOut += Math.ceil((text || "").length / 4);
   updateConsumption();
   updateStatusBar();
@@ -493,18 +714,62 @@ function addMessage(role, content) {
 }
 
 function addCopyButton(msgEl, text) {
+  const bar = document.createElement("div");
+  bar.className = "msg-actions";
   const btn = document.createElement("button");
   btn.className = "msg-copy";
-  btn.textContent = "Copiar";
+  btn.type = "button";
+  btn.setAttribute("aria-label", "Copiar respuesta");
+  btn.title = "Copiar";
+
+  const icon = makeSvg("svg", { width: "15", height: "15", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round" });
+  icon.appendChild(makeSvg("rect", { x: "9", y: "9", width: "11", height: "11", rx: "2" }));
+  icon.appendChild(makeSvg("path", { d: "M5 15V5a2 2 0 0 1 2-2h8" }));
+  btn.appendChild(icon);
+
+  const label = document.createElement("span");
+  label.className = "msg-copy-label";
+  label.textContent = "Copiar";
+  btn.appendChild(label);
+
+  const showCopied = () => {
+    label.textContent = "Copiado";
+    btn.setAttribute("aria-label", "Copiado");
+    btn.title = "Copiado";
+    window.setTimeout(() => {
+      label.textContent = "Copiar";
+      btn.setAttribute("aria-label", "Copiar respuesta");
+      btn.title = "Copiar";
+    }, 1500);
+  };
+  const fallbackCopy = (txt) => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(txt).then(showCopied).catch(() => {});
+      }
+    } catch (_) {}
+  };
   btn.addEventListener("click", (e) => {
     e.stopPropagation();
     const content = msgEl.querySelector(".msg-content");
     const txt = content ? content.textContent : (text || "");
-    if (state.ogApi && state.ogApi.clipboard && state.ogApi.clipboard.writeText) {
-      state.ogApi.clipboard.writeText(txt);
+    try {
+      if (state.ogApi && state.ogApi.clipboard && typeof state.ogApi.clipboard.writeText === "function") {
+        const p = state.ogApi.clipboard.writeText(txt);
+        if (p && typeof p.then === "function") {
+          p.then(showCopied).catch(() => fallbackCopy(txt));
+        } else {
+          showCopied();
+        }
+      } else {
+        fallbackCopy(txt);
+      }
+    } catch (_) {
+      fallbackCopy(txt);
     }
   });
-  msgEl.appendChild(btn);
+  bar.appendChild(btn);
+  msgEl.appendChild(bar);
 }
 
 function finishStreaming(aborted, err) {
@@ -520,6 +785,7 @@ function finishStreaming(aborted, err) {
   if (err) {
     createErrorMessage(`Error: ${esc(err)}`);
   }
+  finalizeMessageRender();
   updateStatusBar();
   persistSession();
 }
@@ -533,6 +799,7 @@ function finishAgentStream(aborted) {
   sendBtn.title = "Enviar";
   const streams = messagesEl.querySelectorAll(".agent-stream");
   streams.forEach((s) => s.classList.remove("agent-stream"));
+  finalizeMessageRender();
   persistSession();
 }
 
@@ -542,14 +809,17 @@ function persistSession() {
   messagesEl.querySelectorAll(".message").forEach((m) => {
     const role = m.classList.contains("user") ? "user" : "assistant";
     const contentEl = m.querySelector(".msg-content");
-    const content = contentEl ? contentEl.textContent : "";
-    items.push({ role, content });
+    let content = contentEl ? contentEl.textContent : "";
+    content = content.replace(/TOOL_CALL\{[\s\S]*?\}TOOL_CALL/g, "").trim();
+    if (content) items.push({ role, content });
   });
-  let title = items[0]?.content?.slice(0, 40) || "Nuevo chat";
-  // Auto-título: si el título actual es "Nuevo chat" y hay mensajes, usar los primeros 40 chars del primero
-  const currentTitle = tbTitle ? tbTitle.textContent : "";
-  if (currentTitle === "Nuevo chat" && items.length > 0) {
-    title = items[0].content.slice(0, 40);
+  let title = "Nuevo chat";
+  const currentTitle = state.sessionTitle || "";
+  if ((currentTitle === "Nuevo chat" || currentTitle === "Sin sesión" || !currentTitle) && items.length > 0) {
+    const firstLine = items[0].content.split("\n")[0].replace(/^#+\s*/, "").replace(/[*_`>#-]/g, "").trim();
+    title = firstLine.slice(0, 44) || "Nuevo chat";
+  } else if (currentTitle && currentTitle !== "Sin sesión") {
+    title = currentTitle;
   }
   const session = {
     id: state.sessionId,
@@ -560,10 +830,9 @@ function persistSession() {
   };
   state.ogApi.session.save(session).then(({ id }) => {
     state.sessionId = id;
+    state.sessionTitle = title;
     refreshSessionList();
-    if (tbTitle && title !== "Nuevo chat") {
-      tbTitle.textContent = title;
-    }
+    updateBreadcrumb();
   });
 }
 
@@ -1213,18 +1482,34 @@ export function refreshSessionList() {
 
 /* ---------- Tarjetas de agente ---------- */
 export function createPlanCard(id, planText) {
+  const clean = typeof planText === "string" ? planText.replace(/TOOL_CALL\{[\s\S]*?\}TOOL_CALL/g, "").trim() : "";
   const card = document.createElement("div");
   card.className = "message assistant plan-card";
   card.dataset.id = id;
-  card.innerHTML = `
-    <div class="msg-content">
-      <div class="plan-header">Plan generado (modo Plan)</div>
-      <div class="plan-body">${markdown(planText)}</div>
-      <div class="plan-actions">
-        <button class="btn btn-primary plan-approve" data-id="${id}">Aprobar y ejecutar</button>
-        <button class="btn btn-ghost plan-reject" data-id="${id}">Descartar</button>
-      </div>
-    </div>`;
+  const content = document.createElement("div");
+  content.className = "msg-content";
+  const header = document.createElement("div");
+  header.className = "plan-header";
+  header.textContent = "Plan generado (modo Plan)";
+  content.appendChild(header);
+  const body = document.createElement("div");
+  body.className = "plan-body";
+  body.innerHTML = markdown(clean);
+  content.appendChild(body);
+  const actions = document.createElement("div");
+  actions.className = "plan-actions";
+  const approveBtn = document.createElement("button");
+  approveBtn.className = "btn btn-primary plan-approve";
+  approveBtn.dataset.id = id;
+  approveBtn.textContent = "Aprobar y ejecutar";
+  actions.appendChild(approveBtn);
+  const rejectBtn = document.createElement("button");
+  rejectBtn.className = "btn btn-ghost plan-reject";
+  rejectBtn.dataset.id = id;
+  rejectBtn.textContent = "Descartar";
+  actions.appendChild(rejectBtn);
+  content.appendChild(actions);
+  card.appendChild(content);
   messagesEl.appendChild(card);
   scrollBottom();
   return card;
