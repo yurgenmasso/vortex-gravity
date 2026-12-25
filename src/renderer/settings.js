@@ -24,8 +24,8 @@ let sectionsOrder = [];
 
 const DEFAULTS = {
   agentMode: "Code",
-  agentApproval: "Auto",
-  approvalMode: "auto",
+  agentApproval: "Manual",
+  approvalMode: "manual",
   maxContext: 50000,
   cooldownBase: 5,
   textSizeInterface: "Normal",
@@ -88,7 +88,7 @@ function renderNav() {
     { id: "privacy", group: "general", title: "Privacidad", label: "Privacy" },
     { id: "shortcuts", group: "general", title: "Atajos", label: "Shortcuts" },
     { id: "agentBehavior", group: "ai", title: "Comportamiento del Agente", label: "Agent Behavior" },
-    { id: "aiProviders", group: "ai", title: "Proveedores de IA", label: "AI Providers" },
+    { id: "aiProviders", group: "ai", title: "Auto-Free & Salud de Proveedores", label: "Auto-Free Health" },
     { id: "localModelServer", group: "ai", title: "Servidor de Modelos Local", label: "Local Model Server" },
   ];
 
@@ -180,7 +180,7 @@ function allSectionsData() {
     { id: "privacy", title: "Privacidad", label: "Privacy" },
     { id: "shortcuts", title: "Atajos", label: "Shortcuts" },
     { id: "agentBehavior", title: "Comportamiento del Agente", label: "Agent Behavior" },
-    { id: "aiProviders", title: "Proveedores de IA", label: "AI Providers" },
+    { id: "aiProviders", title: "Auto-Free & Salud de Proveedores", label: "Auto-Free Health" },
     { id: "localModelServer", title: "Servidor de Modelos Local", label: "Local Model Server" },
   ];
 }
@@ -750,7 +750,7 @@ function renderAgentBehavior() {
   const h = document.createElement("h3");
   h.textContent = "Comportamiento del Agente";
   wrap.appendChild(h);
-  addSelect(wrap, "Modo predeterminado", settings.agentMode, [["Code", "Code"], ["Architect", "Architect"], ["Ask", "Ask"], ["Debug", "Debug"]], (v) => { settings.agentMode = v; save(); });
+  addSelect(wrap, "Modo predeterminado", settings.agentMode, [["Architect", "Architect"], ["Code", "Code"], ["Debug", "Debug"]], (v) => { settings.agentMode = v; save(); });
   addSelect(wrap, "Política de aprobación", settings.approvalMode, [["auto", "Auto"], ["manual", "Manual"]], (v) => { settings.approvalMode = v; save(); });
   addText(wrap, "Límite máximo de contexto (tokens)", String(settings.maxContext || 50000), "50000", (v) => {
     const n = parseInt(v, 10) || 50000;
@@ -765,138 +765,281 @@ function renderAgentBehavior() {
   return wrap;
 }
 
+function healthStatusClass(state) {
+  if (state === "ACTIVE" || state === "READY") return "settings-status-ok";
+  if (state === "AUTH_ERROR") return "settings-status-err";
+  if (state === "COOLDOWN") return "settings-status-warn";
+  return "settings-status-muted";
+}
+
 async function renderAIProviders() {
   const wrap = document.createElement("div");
   const h = document.createElement("h3");
-  h.textContent = "Proveedores de IA";
+  h.textContent = "Auto-Free & Salud de Proveedores";
   wrap.appendChild(h);
-
-  const cfgModels = (config && config.models) || [];
-  const providers = [
-    { id: "openrouter", name: "OpenRouter", hint: "Recomendado para Auto Free $0", base: "https://openrouter.ai/api/v1" },
-    { id: "groq", name: "Groq", hint: "Tier gratuito rápido", base: "https://api.groq.com/openai/v1" },
-    { id: "gemini", name: "Google AI Studio / Gemini", hint: "Tier gratuito", base: "https://generativelanguage.googleapis.com/v1beta/openai/" },
-  ];
 
   const summary = document.createElement("div");
   summary.className = "settings-hint";
-  summary.textContent = "Resumen Auto Free: modelos activos por nivel se calculan desde los proveedores configurados.";
+  summary.textContent = "Cascada determinista Cloud Free: Cerebras → Gemini → OpenRouter → Mistral → Groq → SambaNova. Todas las claves se cifran localmente con safeStorage y nunca se envían en claro al renderer.";
   wrap.appendChild(summary);
 
-  for (const p of providers) {
-    const card = document.createElement("div");
-    card.className = "settings-provider-card";
-    const head = document.createElement("div");
-    head.className = "settings-provider-head";
-    const name = document.createElement("div");
-    name.className = "settings-provider-name";
-    name.textContent = p.name;
-    head.appendChild(name);
-    const status = document.createElement("div");
-    status.className = "settings-provider-status settings-status-muted";
-    status.textContent = "Sin configurar";
-    head.appendChild(status);
-    card.appendChild(head);
-    const hint = document.createElement("div");
-    hint.className = "settings-hint";
-    hint.textContent = p.hint;
-    card.appendChild(hint);
-    const exists = cfgModels.find((m) => m.provider === p.id);
-    const hasKey = !!exists && !!exists.apiKey;
-    const keyInput = document.createElement("input");
-    keyInput.type = "password";
-    keyInput.className = "settings-input";
-    keyInput.placeholder = "sk-... (cifrada localmente)";
-    keyInput.value = "";
-    const modelInput = document.createElement("input");
-    modelInput.type = "text";
-    modelInput.className = "settings-input";
-    modelInput.placeholder = "Modelo (ej. deepseek/deepseek-chat:free)";
-    modelInput.value = exists && exists.activeModel ? exists.activeModel : "";
-    const row = document.createElement("div");
-    row.className = "settings-provider-actions";
-    const saveBtn = document.createElement("button");
-    saveBtn.type = "button";
-    saveBtn.className = "btn btn-primary btn-sm";
-    saveBtn.textContent = hasKey ? "Actualizar (cifrado)" : "Guardar (cifrado)";
-    const testBtn = document.createElement("button");
-    testBtn.type = "button";
-    testBtn.className = "btn btn-ghost btn-sm";
-    testBtn.textContent = "Probar conexión";
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn btn-ghost btn-sm danger";
-    delBtn.textContent = "Eliminar llave";
-    delBtn.style.display = hasKey ? "inline-flex" : "none";
-    row.appendChild(saveBtn);
-    row.appendChild(testBtn);
-    row.appendChild(delBtn);
-    card.appendChild(keyInput);
-    card.appendChild(modelInput);
-    card.appendChild(row);
-    wrap.appendChild(card);
+  // Panel superior de prueba de cascada Auto-Free
+  const cascadeCard = document.createElement("div");
+  cascadeCard.className = "settings-provider-card cascade-card";
+  const cascadeHead = document.createElement("div");
+  cascadeHead.className = "settings-provider-head";
+  const cascadeTitle = document.createElement("div");
+  cascadeTitle.className = "settings-provider-name";
+  cascadeTitle.textContent = "Diagnóstico en vivo de cascada Auto-Free";
+  cascadeHead.appendChild(cascadeTitle);
+  const cascadeActions = document.createElement("div");
+  cascadeActions.className = "settings-provider-actions";
+  const refreshBtn = document.createElement("button");
+  refreshBtn.type = "button";
+  refreshBtn.className = "btn btn-ghost btn-sm";
+  refreshBtn.textContent = "Actualizar salud";
+  const cascadeBtn = document.createElement("button");
+  cascadeBtn.type = "button";
+  cascadeBtn.className = "btn btn-primary btn-sm";
+  cascadeBtn.textContent = "Probar cascada Auto-Free";
+  cascadeActions.appendChild(refreshBtn);
+  cascadeActions.appendChild(cascadeBtn);
+  cascadeHead.appendChild(cascadeActions);
+  cascadeCard.appendChild(cascadeHead);
 
-    saveBtn.addEventListener("click", async () => {
-      const apiKey = keyInput.value.trim();
-      const modelId = modelInput.value.trim() || null;
-      try {
-        const res = await ogApi.providers.save({ provider: p.id, baseUrl: p.base, apiKey, modelId, name: p.name });
-        if (res.ok) {
-          status.textContent = "Conectado";
-          status.className = "settings-provider-status settings-status-ok";
+  const cascadeResult = document.createElement("div");
+  cascadeResult.className = "cascade-result-box";
+  cascadeResult.textContent = "Ejecuta una petición mínima real para verificar proveedor ganador, modelo, código HTTP y latencia.";
+  cascadeCard.appendChild(cascadeResult);
+  wrap.appendChild(cascadeCard);
+
+  const providersContainer = document.createElement("div");
+  providersContainer.className = "providers-health-list";
+  wrap.appendChild(providersContainer);
+
+  // Conserva resultados explícitos de Ping al refrescar la lista de salud
+  const pingResultsByProvider = new Map();
+
+  async function renderProvidersList() {
+    providersContainer.textContent = "";
+    let providers = [];
+    try {
+      const health = await ogApi.free.health();
+      if (health && health.ok && Array.isArray(health.providers)) {
+        providers = health.providers;
+      }
+    } catch (_) {}
+
+    if (providers.length === 0) {
+      providers = [
+        { id: "cerebras", name: "Cerebras", baseUrl: "https://api.cerebras.ai/v1", defaultModel: "qwen-3.8-27b", activeModel: "qwen-3.8-27b", configured: false, keyLast4: "", state: "NO_KEY", label: "Sin clave", hint: "Alta velocidad y cuota estable para tool calling" },
+        { id: "gemini", name: "Google AI Studio / Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", defaultModel: "gemini-helium", activeModel: "gemini-helium", configured: false, keyLast4: "", state: "NO_KEY", label: "Sin clave", hint: "Google AI Studio compatible con OpenAI" },
+        { id: "openrouter", name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", defaultModel: "openrouter/free", activeModel: "openrouter/free", configured: false, keyLast4: "", state: "NO_KEY", label: "Sin clave", hint: "Enrutador cloud gratuito (openrouter/free)" },
+        { id: "mistral", name: "Mistral", baseUrl: "https://api.mistral.ai/v1", defaultModel: "mistral-small-latest", activeModel: "mistral-small-latest", configured: false, keyLast4: "", state: "NO_KEY", label: "Sin clave", hint: "Tier gratuito experimental de Mistral" },
+        { id: "groq", name: "Groq", baseUrl: "https://api.groq.com/openai/v1", defaultModel: "openai/gpt-oss-120b", activeModel: "openai/gpt-oss-120b", configured: false, keyLast4: "", state: "NO_KEY", label: "Sin clave", hint: "Inferencia ultrarrápida (tier gratuito)" },
+        { id: "sambanova", name: "SambaNova", baseUrl: "https://api.sambanova.ai/v1", defaultModel: "gpt-oss-120b", activeModel: "gpt-oss-120b", configured: false, keyLast4: "", state: "NO_KEY", label: "Sin clave", hint: "Modelos open-weights rápidos" },
+      ];
+    }
+
+    for (const p of providers) {
+      const card = document.createElement("div");
+      card.className = "settings-provider-card";
+
+      const head = document.createElement("div");
+      head.className = "settings-provider-head";
+      const nameEl = document.createElement("div");
+      nameEl.className = "settings-provider-name";
+      nameEl.textContent = p.name;
+      head.appendChild(nameEl);
+
+      const statusEl = document.createElement("div");
+      statusEl.className = `settings-provider-status provider-health-pill ${healthStatusClass(p.state)}`;
+      statusEl.textContent = p.label || "Sin clave";
+      head.appendChild(statusEl);
+      card.appendChild(head);
+
+      const hintEl = document.createElement("div");
+      hintEl.className = "settings-hint";
+      hintEl.textContent = p.configured
+        ? `${p.hint || p.baseUrl} · Clave guardada (••••${p.keyLast4 || "****"})`
+        : `${p.hint || p.baseUrl} · Sin clave configurada`;
+      card.appendChild(hintEl);
+
+      const keyInput = document.createElement("input");
+      keyInput.type = "password";
+      keyInput.className = "settings-input";
+      keyInput.placeholder = p.configured
+        ? `Nueva clave para actualizar (actual: ••••${p.keyLast4 || "****"})`
+        : "Pega tu API key gratuita (cifrada con safeStorage)";
+      keyInput.value = "";
+
+      const modelInput = document.createElement("input");
+      modelInput.type = "text";
+      modelInput.className = "settings-input";
+      modelInput.placeholder = `Modelo por defecto: ${p.defaultModel}`;
+      modelInput.value = p.activeModel || "";
+
+      const row = document.createElement("div");
+      row.className = "settings-provider-actions";
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "btn btn-primary btn-sm";
+      saveBtn.textContent = p.configured ? "Actualizar (cifrado)" : "Guardar (cifrado)";
+
+      const pingBtn = document.createElement("button");
+      pingBtn.type = "button";
+      pingBtn.className = "btn btn-ghost btn-sm";
+      pingBtn.textContent = "Probar conexión (Ping)";
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-ghost btn-sm danger";
+      delBtn.textContent = "Eliminar llave";
+      delBtn.style.display = p.configured ? "inline-flex" : "none";
+
+      row.appendChild(saveBtn);
+      row.appendChild(pingBtn);
+      row.appendChild(delBtn);
+
+      const diagEl = document.createElement("div");
+      diagEl.className = "settings-hint provider-ping-diag";
+      const savedPing = pingResultsByProvider.get(p.id);
+      if (savedPing) {
+        diagEl.textContent = savedPing.text;
+        diagEl.className = `settings-hint provider-ping-diag ${savedPing.cls}`;
+      } else if (p.authError && p.authError.message) {
+        diagEl.textContent = `HTTP ${p.authError.status} · ${p.authError.message}`;
+        diagEl.className = "settings-hint provider-ping-diag settings-status-err";
+      }
+
+      card.appendChild(keyInput);
+      card.appendChild(modelInput);
+      card.appendChild(row);
+      card.appendChild(diagEl);
+      providersContainer.appendChild(card);
+
+      saveBtn.addEventListener("click", async () => {
+        const apiKey = keyInput.value.trim();
+        const modelId = modelInput.value.trim() || p.defaultModel;
+        try {
+          const res = await ogApi.providers.save({
+            provider: p.id,
+            baseUrl: p.baseUrl,
+            apiKey,
+            modelId,
+            name: p.name,
+          });
+          if (res && res.ok) {
+            keyInput.value = "";
+            pingResultsByProvider.set(p.id, { text: "Guardado y cifrado con safeStorage.", cls: "settings-status-ok" });
+            await load();
+            await renderProvidersList();
+          } else {
+            pingResultsByProvider.set(p.id, { text: `Error al guardar: ${(res && res.error) || "desconocido"}`, cls: "settings-status-err" });
+            diagEl.textContent = pingResultsByProvider.get(p.id).text;
+            diagEl.className = "settings-hint provider-ping-diag settings-status-err";
+          }
+        } catch (e) {
+          diagEl.textContent = `Error al guardar: ${e.message}`;
+          diagEl.className = "settings-hint provider-ping-diag settings-status-err";
+        }
+      });
+
+      pingBtn.addEventListener("click", async () => {
+        pingBtn.disabled = true;
+        const origText = pingBtn.textContent;
+        pingBtn.textContent = "Probando...";
+        diagEl.textContent = "Enviando petición mínima real...";
+        diagEl.className = "settings-hint provider-ping-diag";
+        try {
+          const res = await ogApi.free.ping({
+            provider: p.id,
+            apiKey: keyInput.value.trim() || undefined,
+            modelId: modelInput.value.trim() || undefined,
+          });
+          if (res && res.ok) {
+            const msg = `HTTP ${res.status || 200} · ${res.model || p.activeModel || p.defaultModel} · ${res.latencyMs || 0} ms`;
+            pingResultsByProvider.set(p.id, { text: msg, cls: "settings-status-ok" });
+          } else {
+            const statusPart = res && res.status ? `HTTP ${res.status}` : "Error de red";
+            const modelPart = (res && res.model) || p.activeModel || p.defaultModel;
+            const errPart = (res && res.error) ? String(res.error).replace(/^HTTP\s+\d+:\s*/i, "") : "Conexión fallida";
+            const msg = `${statusPart} · ${modelPart} · ${(res && res.latencyMs) || 0} ms · ${errPart}`;
+            pingResultsByProvider.set(p.id, { text: msg, cls: "settings-status-err" });
+          }
+          await renderProvidersList();
+        } catch (e) {
+          const msg = `Error de ping · ${e.message}`;
+          pingResultsByProvider.set(p.id, { text: msg, cls: "settings-status-err" });
+          diagEl.textContent = msg;
+          diagEl.className = "settings-hint provider-ping-diag settings-status-err";
+        } finally {
+          pingBtn.disabled = false;
+          pingBtn.textContent = origText;
+        }
+      });
+
+      delBtn.addEventListener("click", async () => {
+        try {
+          await ogApi.providers.removeKey({ provider: p.id, name: p.name });
           keyInput.value = "";
-          load();
-          renderNav();
-        } else {
-          status.textContent = "Error";
-          status.className = "settings-provider-status settings-status-err";
+          pingResultsByProvider.delete(p.id);
+          await load();
+          await renderProvidersList();
+        } catch (e) {
+          diagEl.textContent = `Error eliminando llave: ${e.message}`;
         }
-      } catch (e) {
-        status.textContent = "Error";
-        status.className = "settings-provider-status settings-status-err";
-      }
-    });
-
-    testBtn.addEventListener("click", async () => {
-      const apiKey = keyInput.value.trim() || (exists ? exists.apiKey : "");
-      try {
-        const res = await ogApi.providers.test({ provider: p.id, baseUrl: p.base, apiKey });
-        if (res.ok) {
-          status.textContent = "Conectado";
-          status.className = "settings-provider-status settings-status-ok";
-        } else {
-          status.textContent = "Error de autenticación";
-          status.className = "settings-provider-status settings-status-err";
-        }
-      } catch (e) {
-        status.textContent = "Error de autenticación";
-        status.className = "settings-provider-status settings-status-err";
-      }
-    });
-
-    delBtn.addEventListener("click", async () => {
-      try {
-        await ogApi.providers.removeKey({ provider: p.id, name: p.name });
-        status.textContent = "Sin configurar";
-        status.className = "settings-provider-status settings-status-muted";
-        keyInput.value = "";
-        modelInput.value = "";
-        delBtn.style.display = "none";
-        load();
-        renderNav();
-      } catch (e) {
-        status.textContent = "Error";
-        status.className = "settings-provider-status settings-status-err";
-      }
-    });
-
-    if (hasKey) {
-      status.textContent = "Conectado";
-      status.className = "settings-provider-status settings-status-ok";
-      delBtn.style.display = "inline-flex";
+      });
     }
   }
 
+  refreshBtn.addEventListener("click", async () => {
+    await renderProvidersList();
+  });
+
+  cascadeBtn.addEventListener("click", async () => {
+    cascadeBtn.disabled = true;
+    const orig = cascadeBtn.textContent;
+    cascadeBtn.textContent = "Probando cascada...";
+    cascadeResult.textContent = "Ejecutando petición mínima a través de la cascada Cloud Free...";
+    cascadeResult.className = "cascade-result-box";
+    try {
+      const res = await ogApi.free.testCascade();
+      cascadeResult.textContent = "";
+      const summaryLine = document.createElement("div");
+      summaryLine.style.fontWeight = "600";
+      if (res && res.ok) {
+        cascadeResult.className = "cascade-result-box settings-status-ok";
+        summaryLine.textContent = `Éxito · Proveedor: ${res.providerUsed} · Modelo: ${res.modelUsed} · HTTP ${res.status || 200} · ${res.latencyMs} ms`;
+      } else {
+        cascadeResult.className = "cascade-result-box settings-status-err";
+        summaryLine.textContent = `Fallo (${(res && res.errorCode) || "ERROR"}): ${(res && res.error) || "No se pudo completar la cascada"}`;
+      }
+      cascadeResult.appendChild(summaryLine);
+
+      if (res && Array.isArray(res.failoverTrace) && res.failoverTrace.length > 0) {
+        const traceWrap = document.createElement("div");
+        traceWrap.className = "cascade-trace-list";
+        for (const hop of res.failoverTrace) {
+          const item = document.createElement("div");
+          item.className = "cascade-trace-item";
+          item.textContent = `↳ Salto: ${hop.provider} (${hop.model}) · HTTP ${hop.status} · ${hop.reason} · ${hop.latencyMs || 0} ms`;
+          traceWrap.appendChild(item);
+        }
+        cascadeResult.appendChild(traceWrap);
+      }
+      await renderProvidersList();
+    } catch (e) {
+      cascadeResult.className = "cascade-result-box settings-status-err";
+      cascadeResult.textContent = `Error ejecutando cascada: ${e.message}`;
+    } finally {
+      cascadeBtn.disabled = false;
+      cascadeBtn.textContent = orig;
+    }
+  });
+
+  await renderProvidersList();
   return wrap;
 }
 
@@ -1007,10 +1150,10 @@ async function save() {
 }
 
 // ---------- Apertura / cierre ----------
-async function openSettings() {
+async function openSettings(targetSection) {
   await load();
   renderNav();
-  if (!activeSection) await openSection("about");
+  await openSection(targetSection || activeSection || "aiProviders");
   modal.style.display = "flex";
 }
 

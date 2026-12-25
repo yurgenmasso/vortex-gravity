@@ -119,31 +119,32 @@ function renderBlock(b) {
   <pre class="lang-${escAttr(lang)}"><code>${escHtml(code)}</code></pre>
 </div>`;
   }
-  const joined = b.lines.join("\n").trim();
-  if (/^#{1,6}\s/.test(joined)) {
-    const m = /^(#{1,6})\s+(.*)/.exec(joined);
+  const joined = b.lines.join("\n");
+  const trimmedStart = joined.trimStart();
+  if (/^#{1,6}\s/.test(trimmedStart)) {
+    const m = /^(#{1,6})\s+(.*)/.exec(trimmedStart);
     const level = m[1].length;
-    const content = renderInline(m[2].trim());
+    const content = renderInline(m[2]);
     return `<h${level}>${content}</h${level}>`;
   }
-  if (/^>\s/.test(joined)) {
+  if (/^>\s/.test(trimmedStart)) {
     const content = b.lines.map((l) => renderInline(l.replace(/^>\s*/, ""))).join("<br>");
     return `<blockquote>${content}</blockquote>`;
   }
-  if (/^(\*|-|\+)\s/.test(joined)) {
+  if (/^(\*|-|\+)\s/.test(trimmedStart)) {
     const items = b.lines.map((l) => {
       const m = /^(\*|-|\+)\s+(.*)/.exec(l);
       return `<li>${renderInline(m ? m[2] : l)}</li>`;
     }).join("");
     return `<ul>${items}</ul>`;
   }
-  if (/^\d+\.\s/.test(joined)) {
+  if (/^\d+\.\s/.test(trimmedStart)) {
     const items = b.lines.map((l) => {
       const m = /^(\d+)\.\s+(.*)/.exec(l);
       return `<li>${renderInline(m ? m[2] : l)}</li>`;
     }).join("");
     return `<ol>${items}</ol>`;
   }
-  if (/^---+\s*$/.test(joined)) return "<hr>";
+  if (/^---+\s*$/.test(trimmedStart)) return "<hr>";
   return `<p>${renderInline(joined)}</p>`;
 }

@@ -4,13 +4,35 @@ const fs = require("node:fs");
 const { execFileSync } = require("node:child_process");
 const { URL } = require("node:url");
 
-const { TOOLS, MAX_ITERATIONS, AGENT_MODES, getModeConfig, isToolAllowed, isReadOnlyTool, systemPromptForMode, executeTool, resolveSafe, sanitizeMessagesForProvider } = require("./agent");
+const {
+  TOOLS,
+  MAX_ITERATIONS,
+  AGENT_MODES,
+  getModeConfig,
+  isToolAllowed,
+  isReadOnlyTool,
+  requiresUserApproval,
+  systemPromptForMode,
+  executeTool,
+  resolveWorkspacePath,
+  resolveSafe,
+  sanitizeMessagesForProvider,
+  stripToolCallBlocks,
+  runAgentLoop,
+} = require("./agent");
+const providerAdapter = require("./providerAdapter");
 const freeRouter = require("./freeRouter");
-const { isAllowedHost, isAllowedVortexHost, isAllowedLocalLlmUrl, getVortexGatewayProfile, buildLocalPoolAsync, selectLocalModelAsync } = freeRouter;
+const {
+  ALLOWED_HOSTS,
+  CLOUD_FREE_PROVIDERS,
+  isAllowedHost,
+  isAllowedVortexHost,
+  isAllowedLocalLlmUrl,
+  joinApiUrl,
+} = freeRouter;
 
-// URL por defecto del Vortex Gateway (Auto Free cero-config): túnel HTTPS central.
+// URL por defecto del Vortex Gateway (aislado de Auto-Free en esta fase)
 const DEFAULT_VORTEX_GATEWAY_URL = "https://gateway.vortexcore.space";
-// Gateway local en el mismo equipo (cascada: se prueba tras la URL guardada).
 const LOCAL_VORTEX_GATEWAY_URL = "http://127.0.0.1:9000";
 
 const USER_DATA = app.getPath("userData");
@@ -184,22 +206,40 @@ function defaultConfig() {
         activeModel: null,
       },
       {
+        id: "cerebras",
+        name: "Cerebras",
+        provider: "cerebras",
+        baseUrl: "https://api.cerebras.ai/v1",
+        apiKey: "",
+        models: [],
+        activeModel: "qwen-3.8-27b",
+      },
+      {
+        id: "gemini",
+        name: "Google AI Studio / Gemini",
+        provider: "gemini",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
+        apiKey: "",
+        models: [],
+        activeModel: "gemini-helium",
+      },
+      {
         id: "openrouter",
         name: "OpenRouter",
         provider: "openrouter",
         baseUrl: "https://openrouter.ai/api/v1",
         apiKey: "",
         models: [],
-        activeModel: null,
+        activeModel: "openrouter/free",
       },
       {
-        id: "gemini",
-        name: "Google Gemini (OpenAI compat)",
-        provider: "gemini",
-        baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/",
+        id: "mistral",
+        name: "Mistral",
+        provider: "mistral",
+        baseUrl: "https://api.mistral.ai/v1",
         apiKey: "",
         models: [],
-        activeModel: null,
+        activeModel: "mistral-small-latest",
       },
       {
         id: "groq",
@@ -208,7 +248,16 @@ function defaultConfig() {
         baseUrl: "https://api.groq.com/openai/v1",
         apiKey: "",
         models: [],
-        activeModel: null,
+        activeModel: "openai/gpt-oss-120b",
+      },
+      {
+        id: "sambanova",
+        name: "SambaNova",
+        provider: "sambanova",
+        baseUrl: "https://api.sambanova.ai/v1",
+        apiKey: "",
+        models: [],
+        activeModel: "gpt-oss-120b",
       },
       {
         id: "deepseek",
@@ -272,6 +321,21 @@ function readConfig() {
         m.apiKey = decryptApiKey(m.apiKeyEncrypted);
       }
       if (!m.apiKey) m.apiKey = "";
+    }
+    // Asegurar que los 6 proveedores Cloud Free existan en la lista de modelos
+    for (const provId of freeRouter.PROVIDER_PRIORITY) {
+      if (!result.models.some((m) => String(m.provider || "").toLowerCase() === provId)) {
+        const meta = CLOUD_FREE_PROVIDERS[provId];
+        result.models.push({
+          id: provId,
+          name: meta.name,
+          provider: provId,
+          baseUrl: meta.baseUrl,
+          apiKey: "",
+          models: [],
+          activeModel: meta.defaultModels[0],
+        });
+      }
     }
     if (result.vortexGateway && result.vortexGateway.partnerKeyEncrypted) {
       result.vortexGateway.partnerKey = decryptApiKey(result.vortexGateway.partnerKeyEncrypted);
@@ -557,10 +621,19 @@ ipcMain.handle("config:get", () => {
   const safeCfg = JSON.parse(JSON.stringify(cfg));
   if (safeCfg.models) {
     for (const m of safeCfg.models) {
-      m.hasApiKey = !!m.apiKey;
-      m.apiKeyMasked = m.apiKey ? "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" + m.apiKey.slice(-4) : "";
+      const hasKey = !!m.apiKey;
+      m.hasApiKey = hasKey;
+      m.configured = hasKey;
+      m.keyLast4 = hasKey ? String(m.apiKey).slice(-4) : "";
+      m.apiKeyMasked = hasKey ? "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022" + m.keyLast4 : "";
       delete m.apiKey;
+      delete m.apiKeyEncrypted;
     }
+  }
+  if (safeCfg.vortexGateway) {
+    safeCfg.vortexGateway.hasPartnerKey = !!safeCfg.vortexGateway.partnerKey;
+    delete safeCfg.vortexGateway.partnerKey;
+    delete safeCfg.vortexGateway.partnerKeyEncrypted;
   }
   return safeCfg;
 });
@@ -568,23 +641,44 @@ ipcMain.handle("config:set", (_, cfg) => {
   if (cfg && cfg.settings && cfg.settings.approvalMode && !["auto", "manual"].includes(cfg.settings.approvalMode)) {
     return { ok: false, error: "approvalMode inválido: debe ser 'auto' o 'manual'" };
   }
-  return writeConfig(cfg);
+  // Preservar llaves cifradas existentes cuando el renderer reenvía config sanitizada
+  const current = readConfig();
+  const merged = JSON.parse(JSON.stringify(cfg || {}));
+  if (Array.isArray(merged.models)) {
+    for (const m of merged.models) {
+      if (!m.apiKey) {
+        const prev = (current.models || []).find((x) => x.id === m.id || (m.provider && x.provider === m.provider));
+        if (prev && prev.apiKey) {
+          m.apiKey = prev.apiKey;
+        }
+      }
+      delete m.hasApiKey;
+      delete m.configured;
+      delete m.keyLast4;
+      delete m.apiKeyMasked;
+    }
+  }
+  if (merged.vortexGateway && !merged.vortexGateway.partnerKey && current.vortexGateway && current.vortexGateway.partnerKey) {
+    merged.vortexGateway.partnerKey = current.vortexGateway.partnerKey;
+  }
+  return writeConfig(merged);
 });
 
 // ---------- IPC: modelos ----------
-ipcMain.handle("models:list", async (_, { modelProfileId }) => {
+ipcMain.handle("models:list", async (_, opts = {}) => {
   try {
     const cfg = readConfig();
-    const model = cfg.models.find((m) => m.id === modelProfileId);
-    if (!model) return { ok: false, error: "Modelo no encontrado" };
-    const baseUrl = model.baseUrl || "http://localhost:11434/v1";
-    const apiKey = model.apiKey || "";
-    const url = new URL(baseUrl.replace(/\/+$/, '') + "/models").toString();
+    const model = opts.modelProfileId ? cfg.models.find((m) => m.id === opts.modelProfileId) : null;
+    const baseUrl = (model ? model.baseUrl : opts.baseUrl) || "";
+    const apiKey = (model ? model.apiKey : opts.apiKey) || "";
+    if (!baseUrl) return { ok: false, error: "URL base requerida" };
+    const url = joinApiUrl(baseUrl, "models");
+    if (!isAllowedHost(url)) return { ok: false, error: "Host no permitido en lista blanca (anti-SSRF)" };
     const headers = { Accept: "application/json" };
     if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
-    const res = await fetch(url, { headers, signal: controller.signal });
+    const res = await fetch(url, { headers, signal: controller.signal, redirect: "error" });
     clearTimeout(timeout);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
@@ -627,193 +721,153 @@ ipcMain.handle("models:catalog", async () => {
   }
 
   const cfg = readConfig();
-  const user = (cfg.models || [])
-    .filter((m) => (m.provider === "openrouter" || m.provider === "groq" || m.provider === "gemini") && m.apiKey)
-    .map((m) => ({
-      id: m.id,
-      name: m.name || m.id,
-      provider: m.provider,
-      baseUrl: m.baseUrl || "",
-      activeModel: m.activeModel || null,
-      tier: freeRouter.classifyTier(m.activeModel || m.id),
+  const configuredCloud = freeRouter.getConfiguredCloudProviders(cfg);
+  const user = configuredCloud.map((p) => {
+    const meta = CLOUD_FREE_PROVIDERS[p.provider];
+    const modelId = p.activeModel || meta.defaultModels[0];
+    return {
+      id: modelId,
+      modelId,
+      name: `${p.name} · ${modelId}`,
+      provider: p.provider,
+      baseUrl: p.baseUrl,
+      activeModel: modelId,
+      tier: freeRouter.classifyTier(modelId),
       pricing: { prompt: "0", completion: "0" },
-    }));
-  const ollama = (cfg.models || []).find((m) => m.provider === "ollama");
-  if (ollama) {
-    user.push({
-      id: ollama.id,
-      name: ollama.name || "Ollama (local)",
-      provider: "ollama",
-      baseUrl: ollama.baseUrl || OLLAMA_TAGS_URL,
-      activeModel: ollama.activeModel || null,
-      tier: freeRouter.classifyTier(ollama.activeModel || ollama.id),
-      pricing: { prompt: "0", completion: "0" },
-    });
-  }
-
-  // Vortex Gateway: modelos de malla autónoma (cero-config, cascada resiliente)
-  const vg = await freeRouter.resolveVortexGateway(cfg);
-  let vgOk = false;
-  if (vg) {
-    try {
-      const vgModels = await freeRouter.fetchVortexGatewayModels(vg.url, vg.partnerKey);
-      for (const m of vgModels) {
-        user.push({
-          ...m,
-          priceLabel: priceLabel(m.pricing?.prompt, m.pricing?.completion),
-        });
-      }
-      vgOk = vgModels.length > 0;
-    } catch (_) {
-      // Vortex Gateway no alcanzable: se omite del catálogo
-    }
-  }
+      priceLabel: "Free",
+    };
+  });
 
   const out = [...user, ...remote.map((m) => ({
     ...m,
     priceLabel: priceLabel(m.pricing?.prompt, m.pricing?.completion),
   }))];
 
-  // Auto Free listo si el Gateway respondió o hay cualquier modelo $0 en el catálogo.
-  const hasFreeProvider = vgOk || out.some((m) => m.priceLabel === "Free" || m.pricing?.prompt === "0");
+  const hasFreeProvider = configuredCloud.length > 0;
 
   catalogCache = { models: out, fetchedAt: now };
   return { ok: true, models: out, cached: false, hasFreeProvider };
 });
 
-ipcMain.handle("models:test", async (_, { modelProfileId }) => {
+ipcMain.handle("models:test", async (_, opts = {}) => {
   const start = Date.now();
   try {
     const cfg = readConfig();
-    const model = cfg.models.find((m) => m.id === modelProfileId);
-    if (!model) return { ok: false, error: "Modelo no encontrado", ms: Date.now() - start };
-    const baseUrl = model.baseUrl || "http://localhost:11434/v1";
-    const apiKey = model.apiKey || "";
-    const url = new URL(baseUrl.replace(/\/+$/, '') + "/models").toString();
+    const model = opts.modelProfileId ? cfg.models.find((m) => m.id === opts.modelProfileId) : null;
+    const baseUrl = (model ? model.baseUrl : opts.baseUrl) || "";
+    const apiKey = (model ? model.apiKey : opts.apiKey) || "";
+    if (!baseUrl) return { ok: false, error: "URL base requerida", ms: Date.now() - start };
+    const url = joinApiUrl(baseUrl, "models");
+    if (!isAllowedHost(url)) return { ok: false, error: "Host no permitido en lista blanca (anti-SSRF)", ms: Date.now() - start };
     const headers = { Accept: "application/json" };
     if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
-    await fetch(url, { headers, signal: controller.signal });
+    const res = await fetch(url, { headers, signal: controller.signal, redirect: "error" });
     clearTimeout(timeout);
-    return { ok: true, ms: Date.now() - start };
+    if (!res.ok) return { ok: false, ms: Date.now() - start, status: res.status, error: `HTTP ${res.status}` };
+    return { ok: true, ms: Date.now() - start, status: res.status };
   } catch (e) {
     return { ok: false, ms: Date.now() - start, error: e.message };
   }
 });
 
 // ---------- IPC: chat streaming ----------
-function buildBody(model, messages, apiKey) {
-  const body = {
-    model,
-    messages,
+function buildBody(model, messages, provider = "openrouter", extra = {}) {
+  const pureModel = providerAdapter.stripModelPrefix(model);
+  return providerAdapter.sanitizePayloadForProvider(provider, {
+    model: pureModel,
+    messages: sanitizeMessagesForProvider(messages),
     stream: true,
     temperature: 0.7,
     max_tokens: 4096,
-  };
-  // Anthropic native usa otro esquema; si no hay /chat/completions, se asume OpenAI-compat.
-  return body;
+    ...extra,
+  });
 }
 
-ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, messages, useFree, tierPreference }) => {
-  if (streams.has(id)) streams.get(id).aborted = true;
+ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, messages, useFree }) => {
+  if (streams.has(id)) {
+    const prev = streams.get(id);
+    prev.aborted = true;
+    try { prev.controller.abort(); } catch (_) {}
+  }
   const controller = new AbortController();
   streams.set(id, { controller, aborted: false });
 
   const sender = event.sender;
-
-  emitActivity(sender, id, "thinking", "Thinking", "Analizando solicitud y seleccionando modelo...");
+  emitActivity(sender, id, "thinking", "Thinking", "Seleccionando proveedor Cloud Free...");
 
   const cfg = readConfig();
-  let resolvedModel = model;
-  let baseUrl, apiKey;
 
   if (useFree) {
-    let lastErr = null;
-    // Paso 0: Vortex Gateway siempre primero (prioridad absoluta en Auto Free)
-    const vg = await freeRouter.resolveVortexGateway(cfg);
-    if (vg) {
+    (async () => {
       try {
-        const result = await attemptVortexStream(sender, id, "auto_free", vg.url, vg.partnerKey, messages, controller, { tier: 1, provider: "vortex_gateway" });
-        if (result.ok) return { ok: true };
-        lastErr = result.error;
-        if (result.retryable && result.retryAfterMs) {
-          freeRouter.markCoolDown(`vortex_gateway::auto_free`, result.retryAfterMs);
-        } else if (result.retryable) {
-          freeRouter.markCoolDown(`vortex_gateway::auto_free`);
+        const result = await freeRouter.executeAutoFreeTurn(cfg, {
+          messages: sanitizeMessagesForProvider(messages),
+          stream: true,
+          signal: controller.signal,
+          onChunk: (chunk) => {
+            if (chunk && (chunk.content || chunk.role)) {
+              sendChunk(sender, id, { content: chunk.content || "", role: chunk.role || "assistant", done: false });
+            }
+          },
+        });
+
+        sender.send("chat:meta", id, {
+          providerUsed: result.providerUsed,
+          modelUsed: result.modelUsed,
+          latencyMs: result.latencyMs,
+          tokens: result.tokens,
+          failoverTrace: result.failoverTrace || [],
+        });
+
+        if (result.aborted) {
+          emitActivity(sender, id, "cancelled", "Cancelled", "Generación cancelada");
+          sender.send("chat:end", id, true);
+          return;
         }
-      } catch (e) {
-        lastErr = e.message;
-        freeRouter.markCoolDown(`vortex_gateway::auto_free`);
-      }
-    }
-    // Fase 1: Cloud (T1 -> T2 -> T3 + Vortex Gateway como respaldo si falló el Paso 0)
-    for (let attempt = 0; attempt < freeRouter.MAX_RETRIES_PER_TURN; attempt++) {
-      const sel = await freeRouter.selectFreeModelAsync(cfg);
-      if (sel.error) break;
-      resolvedModel = sel.model.id;
-      baseUrl = sel.model.baseUrl;
-      apiKey = sel.model.apiKey || sel.model.partnerKey || "";
-      const isVortex = sel.model.provider === "vortex_gateway";
-      try {
-        const result = isVortex
-          ? await attemptVortexStream(sender, id, resolvedModel, baseUrl, apiKey, messages, controller, sel.model)
-          : await attemptFreeStream(sender, id, resolvedModel, baseUrl, apiKey, messages, controller);
-        if (result.ok) return { ok: true };
-        lastErr = result.error;
-        if (result.retryable && result.retryAfterMs) {
-          freeRouter.markCoolDown(resolvedModel, result.retryAfterMs);
-        } else if (result.retryable) {
-          freeRouter.markCoolDown(resolvedModel);
+        if (!result.ok) {
+          emitActivity(sender, id, "error", "Error", result.errorCode || "Auto-Free falló");
+          sender.send("chat:error", id, result.error || result.errorCode || "Error en Auto-Free");
+          return;
         }
-        continue;
+        emitActivity(sender, id, "idle", "Completed", `${result.providerUsed} · ${result.modelUsed} (${result.latencyMs}ms)`);
+        sender.send("chat:end", id, false);
       } catch (e) {
-        lastErr = e.message;
-        freeRouter.markCoolDown(resolvedModel);
-        continue;
+        if (e && e.name === "AbortError") {
+          emitActivity(sender, id, "cancelled", "Cancelled", "Generación cancelada");
+          sender.send("chat:end", id, true);
+        } else {
+          const msg = sanitizeErrorText(e && e.message ? e.message : String(e));
+          emitActivity(sender, id, "error", "Error", msg);
+          sender.send("chat:error", id, msg);
+        }
+      } finally {
+        streams.delete(id);
       }
-    }
-    // Fase 2: Local (último recurso tras agotar T1->T2->T3 cloud)
-    try {
-      const localPool = await freeRouter.buildLocalPoolAsync(cfg);
-      const localSel = freeRouter.selectLocalModelAsync(localPool);
-      if (!localSel.error) {
-        resolvedModel = localSel.model.modelId || localSel.model.id;
-        baseUrl = localSel.model.baseUrl;
-        apiKey = localSel.model.apiKey || "";
-        const result = await attemptLocalStream(sender, id, resolvedModel, baseUrl, apiKey, messages, controller, localSel.model);
-        if (result.ok) return { ok: true };
-        lastErr = result.error;
-      }
-    } catch (e) {
-      lastErr = e.message;
-    }
-    emitActivity(sender, id, "error", "Error", "Todos los modelos gratuitos fallaron");
-    sender.send("chat:error", id, `Todos los modelos gratuitos fallaron (${freeRouter.MAX_RETRIES_PER_TURN} intentos cloud + local): ${lastErr}`);
-    streams.delete(id);
-    return { ok: false, error: lastErr || "Todos los modelos fallaron" };
-  } else {
-    const modelProfile = modelProfileId ? cfg.models.find((m) => m.id === modelProfileId) : null;
-    baseUrl = modelProfile ? modelProfile.baseUrl : "http://localhost:11434/v1";
-    apiKey = modelProfile ? modelProfile.apiKey || "" : "";
+    })();
+    return { ok: true };
   }
 
+  // Modo proveedor explícito (sin Auto-Free)
+  const modelProfile = modelProfileId ? cfg.models.find((m) => m.id === modelProfileId) : null;
+  const provider = modelProfile ? String(modelProfile.provider || "").toLowerCase() : "";
+  const baseUrl = modelProfile ? modelProfile.baseUrl : "";
+  const apiKey = modelProfile ? modelProfile.apiKey || "" : "";
+  const resolvedModel = providerAdapter.stripModelPrefix(model || (modelProfile && modelProfile.activeModel) || "");
+
   (async () => {
+    const started = Date.now();
     try {
-      const url = new URL((baseUrl || "http://localhost:11434/v1").replace(/\/+$/, '') + "/chat/completions").toString();
+      const url = joinApiUrl(baseUrl, "chat/completions");
       if (!isAllowedHost(url)) {
         emitActivity(sender, id, "error", "Error", "Host no permitido (anti-SSRF)");
         sender.send("chat:error", id, "Host no permitido en lista blanca (anti-SSRF)");
         streams.delete(id);
         return;
       }
-      const headers = {
-        "Content-Type": "application/json",
-        Accept: "text/event-stream",
-        "Cache-Control": "no-cache",
-      };
-      if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-      const body = buildBody(resolvedModel, messages, apiKey);
+      const headers = providerAdapter.buildProviderHeaders(provider, apiKey, { stream: true });
+      const body = buildBody(resolvedModel, messages, provider);
 
       const res = await fetch(url, {
         method: "POST",
@@ -823,7 +877,7 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
         redirect: "error",
       });
       if (!res.ok) {
-        const txt = await res.text();
+        const txt = sanitizeErrorText(await res.text());
         emitActivity(sender, id, "error", "Error", "HTTP " + res.status);
         sender.send("chat:error", id, `HTTP ${res.status}: ${txt}`);
         streams.delete(id);
@@ -833,7 +887,6 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
@@ -841,7 +894,7 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
         const lines = buffer.split("\n");
         buffer = lines.pop() || "";
         for (const line of lines) {
-          if (streams.get(id).aborted) {
+          if (streams.get(id)?.aborted) {
             emitActivity(sender, id, "cancelled", "Cancelled", "Generación cancelada");
             sender.send("chat:end", id, true);
             streams.delete(id);
@@ -860,21 +913,27 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
             if (content || role) {
               sendChunk(sender, id, { content, role, done: false });
             }
-          } catch (_) {
-            // ignorar lineas de datos mal formadas
-          }
+          } catch (_) {}
         }
       }
 
+      sender.send("chat:meta", id, {
+        providerUsed: provider || "custom",
+        modelUsed: resolvedModel,
+        latencyMs: Date.now() - started,
+        tokens: null,
+        failoverTrace: [],
+      });
       emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
       sender.send("chat:end", id, false);
     } catch (e) {
-      if (e.name === "AbortError") {
+      if (e && e.name === "AbortError") {
         emitActivity(sender, id, "cancelled", "Cancelled", "Generación cancelada");
         sender.send("chat:end", id, true);
       } else {
-        emitActivity(sender, id, "error", "Error", e.message);
-        sender.send("chat:error", id, e.message);
+        const msg = sanitizeErrorText(e && e.message ? e.message : String(e));
+        emitActivity(sender, id, "error", "Error", msg);
+        sender.send("chat:error", id, msg);
       }
     } finally {
       streams.delete(id);
@@ -884,275 +943,25 @@ ipcMain.handle("chat:stream", async (event, { id, model, modelProfileId, message
   return { ok: true };
 });
 
-async function attemptFreeStream(sender, id, model, baseUrl, apiKey, messages, controller) {
-  const url = new URL((baseUrl || "http://localhost:11434/v1").replace(/\/+$/, '') + "/chat/completions").toString();
-  if (!isAllowedHost(url)) {
-    return { ok: false, error: "Host no permitido en lista blanca (anti-SSRF)", retryable: false };
-  }
-  const headers = {
-    "Content-Type": "application/json",
-    Accept: "text/event-stream",
-    "Cache-Control": "no-cache",
-  };
-  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-  const body = buildBody(model, messages, apiKey);
-
-  let res;
-  try {
-    res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal, redirect: "error" });
-  } catch (e) {
-    return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
-  }
-  if (!res.ok) {
-    const txt = await res.text();
-    const retryable = freeRouter.isRetryableError(res.status);
-    let retryAfterMs = null;
-    if (retryable) {
-      retryAfterMs = freeRouter.parseRetryAfter(res.headers.raw ? res.headers.raw() : res.headers);
-    }
-    return { ok: false, error: `HTTP ${res.status}: ${txt}`, retryable, retryAfterMs };
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  try {
-    while (true) {
-      if (controller.signal.aborted) { return { ok: true, aborted: true }; }
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-      for (const line of lines) {
-        if (controller.signal.aborted) { return { ok: true, aborted: true }; }
-        const trimmed = line.trim();
-        if (!trimmed.startsWith("data:")) continue;
-        const payload = trimmed.slice(5).trim();
-        if (payload === "[DONE]") continue;
-        try {
-          const json = JSON.parse(payload);
-          const choice = json.choices && json.choices[0];
-          const delta = choice && choice.delta ? choice.delta : {};
-          const content = delta.content || "";
-          const role = delta.role || "";
-          if (content || role) {
-            sendChunk(sender, id, { content, role, done: false });
-          }
-        } catch (_) {}
-      }
-    }
-    emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
-    sender.send("chat:end", id, false);
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
-  }
-}
-
-async function attemptVortexStream(sender, id, model, baseUrl, apiKey, messages, controller, modelMeta) {
-  const url = new URL((baseUrl || freeRouter.VORTEX_GATEWAY_DEFAULT_URL).replace(/\/+$/, '') + "/gateway/ai/v1/chat/completions").toString();
-  if (!isAllowedVortexHost(url)) {
-    return { ok: false, error: "Host Vortex Gateway no permitido", retryable: false };
-  }
-  const headers = {
-    "Content-Type": "application/json",
-    Accept: "text/event-stream",
-    "Cache-Control": "no-cache",
-    "X-Vortex-Model": model,
-    "X-Vortex-Tier": String(modelMeta ? modelMeta.tier : 1),
-  };
-  // Cero-config: con llave se autentica; sin llave se usa el pool público auto_free.
-  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-  const body = {
-    model: apiKey ? model : "auto_free",
-    messages,
-    stream: true,
-    temperature: 0.7,
-    max_tokens: apiKey ? 4096 : 2048,
-  };
-
-  let res;
-  try {
-    res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal, redirect: "error" });
-  } catch (e) {
-    return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
-  }
-  if (!res.ok) {
-    const txt = await res.text();
-    const retryable = freeRouter.isRetryableError(res.status);
-    let retryAfterMs = null;
-    if (retryable) {
-      retryAfterMs = freeRouter.parseRetryAfter(res.headers.raw ? res.headers.raw() : res.headers);
-    }
-    return { ok: false, error: `HTTP ${res.status}: ${txt}`, retryable, retryAfterMs };
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  try {
-    while (true) {
-      if (controller.signal.aborted) { return { ok: true, aborted: true }; }
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-      for (const line of lines) {
-        if (controller.signal.aborted) { return { ok: true, aborted: true }; }
-        const trimmed = line.trim();
-        if (!trimmed.startsWith("data:")) continue;
-        const payload = trimmed.slice(5).trim();
-        if (payload === "[DONE]") continue;
-        try {
-          const json = JSON.parse(payload);
-          const choice = json.choices && json.choices[0];
-          const delta = choice && choice.delta ? choice.delta : {};
-          const content = delta.content || "";
-          const role = delta.role || "";
-          if (content || role) {
-            sendChunk(sender, id, { content, role, done: false });
-          }
-        } catch (_) {}
-      }
-    }
-    emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
-    sender.send("chat:end", id, false);
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
-  }
-}
-
-async function attemptLocalStream(sender, id, model, baseUrl, apiKey, messages, controller, modelMeta) {
-  const localProvider = modelMeta && modelMeta.localProvider ? modelMeta.localProvider : "ollama";
-  const chatBase = baseUrl || "http://127.0.0.1:11434/v1";
-  let url;
-  try {
-    if (localProvider === "ollama") {
-      url = new URL("/api/chat", chatBase.replace(/\/v1$/, "")).toString();
-    } else {
-      url = new URL(chatBase.replace(/\/+$/, '') + "/chat/completions").toString();
-    }
-  } catch (_) {
-    return { ok: false, error: "URL de servidor local no válida", retryable: false };
-  }
-  if (!isAllowedLocalLlmUrl(url)) {
-    return { ok: false, error: "Servidor local no permitido (anti-SSRF loopback)", retryable: false };
-  }
-  const headers = {
-    "Content-Type": "application/json",
-    Accept: "text/event-stream",
-    "Cache-Control": "no-cache",
-  };
-  const body = localProvider === "ollama"
-    ? { model: modelMeta && modelMeta.modelId ? modelMeta.modelId : model, messages, stream: true }
-    : buildBody(model, messages, apiKey);
-
-  let res;
-  try {
-    res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal: controller.signal, redirect: "error" });
-  } catch (e) {
-    return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
-  }
-  if (!res.ok) {
-    const txt = await res.text();
-    const retryable = freeRouter.isRetryableError(res.status);
-    let retryAfterMs = null;
-    if (retryable) {
-      retryAfterMs = freeRouter.parseRetryAfter(res.headers.raw ? res.headers.raw() : res.headers);
-    }
-    return { ok: false, error: `HTTP ${res.status}: ${txt}`, retryable, retryAfterMs };
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  try {
-    while (true) {
-      if (controller.signal.aborted) { return { ok: true, aborted: true }; }
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-      for (const line of lines) {
-        if (controller.signal.aborted) { return { ok: true, aborted: true }; }
-        const trimmed = line.trim();
-        if (!trimmed.startsWith("data:")) continue;
-        const payload = trimmed.slice(5).trim();
-        if (payload === "[DONE]") continue;
-        try {
-          const json = JSON.parse(payload);
-          let content = "";
-          let role = "";
-          if (localProvider === "ollama") {
-            const msg = json.message || {};
-            content = msg.content || "";
-            role = msg.role || "";
-            if (json.done === true) {
-              emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
-              sender.send("chat:end", id, false);
-              return { ok: true };
-            }
-          } else {
-            const choice = json.choices && json.choices[0];
-            const delta = choice && choice.delta ? choice.delta : {};
-            content = delta.content || "";
-            role = delta.role || "";
-          }
-          if (content || role) {
-            sendChunk(sender, id, { content, role, done: false });
-          }
-        } catch (_) {}
-      }
-    }
-    if (localProvider !== "ollama") {
-      emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
-      sender.send("chat:end", id, false);
-    }
-    return { ok: true };
-  } catch (e) {
-    return { ok: false, error: e.message, retryable: freeRouter.isRetryableError(undefined, e) };
-  }
-}
-
-ipcMain.handle("chat:abort", (_, { id }) => {
+ipcMain.handle("chat:abort", (_, payload) => {
+  const id = typeof payload === "string" ? payload : (payload && payload.id);
   const entry = streams.get(id);
   if (entry) {
     entry.aborted = true;
-    entry.controller.abort();
+    try { entry.controller.abort(); } catch (_) {}
   }
   const pending = confirmPending.get(id);
-  if (pending) pending.aborted = true;
+  if (pending) {
+    pending.aborted = true;
+    try { pending.reject(new Error("Cancelado por el usuario")); } catch (_) {}
+    confirmPending.delete(id);
+  }
   return { ok: true };
 });
 
 // ---------- IPC: agente multi-paso ----------
 const confirmPending = new Map(); // id -> { resolve, reject, aborted, tool }
-const agentSessions = new Map(); // id -> { messages, mode, workspace, iteration, model, baseUrl, apiKey }
-
-function parseToolCalls(text) {
-  // OpenAI-style tool_calls in content (rare in streaming) - try JSON blocks first
-  const calls = [];
-  const xmlRegex = /TOOL_CALL\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:\s*(\{[\s\S]*?\})\s*\}\s*TOOL_CALL/g;
-  let m;
-  while ((m = xmlRegex.exec(text)) !== null) {
-    try {
-      calls.push({ name: m[1], arguments: JSON.parse(m[2]) });
-    } catch (_) {}
-  }
-  return calls;
-}
-
-function stripToolCallBlocks(text) {
-  if (typeof text !== "string") return "";
-  return text.replace(/TOOL_CALL\{[\s\S]*?\}TOOL_CALL/g, "").trim();
-}
+const agentSessions = new Map(); // id -> { messages, mode, workspace, useFree, autoApprove, modelProfileId, model }
 
 function buildAgentMessages(systemPrompt, messages) {
   return sanitizeMessagesForProvider([
@@ -1161,260 +970,216 @@ function buildAgentMessages(systemPrompt, messages) {
   ]);
 }
 
-async function callModelStream({ sender, id, model, baseUrl, apiKey, messages, signal, onChunk, endpointPath, maxTokens, gatewayMode }) {
-  const ep = endpointPath || "/chat/completions";
-  const url = new URL((baseUrl || "http://localhost:11434/v1").replace(/\/+$/, '') + ep).toString();
-  const headers = {
-    "Content-Type": "application/json",
-    Accept: "text/event-stream",
-    "Cache-Control": "no-cache",
-  };
-  if (gatewayMode) {
-    headers["X-Vortex-Model"] = model;
-    if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-  } else if (apiKey) {
-    headers["Authorization"] = `Bearer ${apiKey}`;
+async function callDirectAgentProvider(cfg, modelProfileId, requestedModel, llmOpts) {
+  const started = Date.now();
+  const profile = modelProfileId ? (cfg.models || []).find((m) => m.id === modelProfileId) : null;
+  if (!profile || !profile.baseUrl) {
+    return { ok: false, errorCode: "NO_MODEL_CONFIGURED", error: "No hay perfil de modelo válido configurado." };
   }
-  const body = { model: gatewayMode && !apiKey ? "auto_free" : model, messages, stream: true, temperature: 0.7, max_tokens: maxTokens || 4096 };
-
-  let res;
+  const provider = String(profile.provider || "").toLowerCase();
+  const modelId = providerAdapter.stripModelPrefix(requestedModel || profile.activeModel || "");
+  const url = joinApiUrl(profile.baseUrl, "chat/completions");
+  if (!isAllowedHost(url)) {
+    return { ok: false, errorCode: "BLOCKED_HOST", error: "Host no permitido en lista blanca (anti-SSRF)" };
+  }
+  const sanitized = providerAdapter.sanitizePayloadForProvider(provider, {
+    model: modelId,
+    messages: llmOpts.messages,
+    stream: false,
+    temperature: 0.3,
+    max_tokens: 4096,
+    tools: llmOpts.tools,
+    tool_choice: llmOpts.tool_choice,
+  });
+  const headers = providerAdapter.buildProviderHeaders(provider, profile.apiKey || "", { stream: false });
   try {
-    res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body), signal });
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
-  if (!res.ok) {
-    const txt = await res.text();
-    return { ok: false, error: `HTTP ${res.status}: ${txt}`, status: res.status };
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let fullContent = "";
-  let fullRole = "";
-
-  try {
-    while (true) {
-      if (signal.aborted) { return { ok: true, content: fullContent, role: fullRole, aborted: true }; }
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-      for (const line of lines) {
-        if (signal.aborted) { return { ok: true, content: fullContent, role: fullRole, aborted: true }; }
-        const trimmed = line.trim();
-        if (!trimmed.startsWith("data:")) continue;
-        const payload = trimmed.slice(5).trim();
-        if (payload === "[DONE]") continue;
-        try {
-          const json = JSON.parse(payload);
-          const choice = json.choices && json.choices[0];
-          const delta = choice && choice.delta ? choice.delta : {};
-          const content = delta.content || "";
-          const role = delta.role || "";
-          if (content) { fullContent += content; onChunk({ content, role, done: false }); }
-          if (role) fullRole = role;
-        } catch (_) {}
-      }
+    const res = await fetch(url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(sanitized),
+      signal: llmOpts.signal,
+      redirect: "error",
+    });
+    const latencyMs = Date.now() - started;
+    if (!res.ok) {
+      const txt = sanitizeErrorText(await res.text());
+      return { ok: false, status: res.status, error: `HTTP ${res.status}: ${txt}`, latencyMs };
     }
-    return { ok: true, content: fullContent, role: fullRole };
+    const data = await res.json();
+    const choice = data.choices && data.choices[0];
+    const msg = (choice && choice.message) || {};
+    const content = typeof msg.content === "string" ? msg.content : "";
+    if (content && typeof llmOpts.onChunk === "function") {
+      llmOpts.onChunk({ content, role: "assistant", done: false });
+    }
+    return {
+      ok: true,
+      content,
+      role: msg.role || "assistant",
+      toolCalls: Array.isArray(msg.tool_calls) ? msg.tool_calls : [],
+      providerUsed: provider,
+      modelUsed: modelId,
+      latencyMs,
+      tokens: data.usage ? {
+        prompt: Number(data.usage.prompt_tokens || 0),
+        completion: Number(data.usage.completion_tokens || 0),
+        total: Number(data.usage.total_tokens || 0),
+      } : null,
+      failoverTrace: [],
+    };
   } catch (e) {
-    return { ok: false, error: e.message };
+    if (e && e.name === "AbortError") {
+      return { ok: false, aborted: true, errorCode: "ABORTED", error: "Cancelado" };
+    }
+    return { ok: false, error: sanitizeErrorText(e && e.message ? e.message : String(e)), latencyMs: Date.now() - started };
   }
 }
 
-ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages, mode, workspace, useFree, tierPreference, autoApprove }) => {
+function createApprovalGate(sender, id, signal) {
+  return (toolName, args, preview) => new Promise((resolve) => {
+    if (signal && signal.aborted) {
+      resolve(false);
+      return;
+    }
+    const pending = {
+      aborted: false,
+      tool: { name: toolName, arguments: args },
+      resolve: () => resolve(true),
+      reject: () => resolve(false),
+    };
+    confirmPending.set(id, pending);
+    emitActivity(sender, id, "waiting", "Waiting approval", "Esperando aprobación para " + String(toolName || "herramienta"));
+    sender.send("agent:tool_confirm", id, toolName, args, preview || {});
+    const timeoutId = setTimeout(() => {
+      if (confirmPending.get(id) === pending) {
+        pending.aborted = true;
+        confirmPending.delete(id);
+        resolve(false);
+      }
+    }, 120000);
+    const origResolve = pending.resolve;
+    const origReject = pending.reject;
+    pending.resolve = () => {
+      clearTimeout(timeoutId);
+      confirmPending.delete(id);
+      origResolve();
+    };
+    pending.reject = () => {
+      clearTimeout(timeoutId);
+      confirmPending.delete(id);
+      origReject();
+    };
+    if (signal) {
+      signal.addEventListener("abort", () => {
+        if (confirmPending.get(id) === pending) {
+          pending.aborted = true;
+          pending.reject();
+        }
+      }, { once: true });
+    }
+  });
+}
+
+ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages, mode, workspace, useFree, autoApprove }) => {
   const sender = event.sender;
+  if (streams.has(id)) {
+    const prev = streams.get(id);
+    prev.aborted = true;
+    try { prev.controller.abort(); } catch (_) {}
+  }
   const controller = new AbortController();
   streams.set(id, { controller, aborted: false });
 
   const cfg = readConfig();
-  const modeKey = typeof mode === "string" ? mode.toLowerCase() : "ask";
+  const modeKey = typeof mode === "string" ? mode.toLowerCase().trim() : "code";
   const modeConfig = getModeConfig(modeKey);
   if (!modeConfig) {
-    sender.send("agent:error", id, `Modo "${mode}" no reconocido. Modos válidos: code, architect, plan, debug, orchestrator, ask.`);
+    sender.send("agent:error", id, `Modo "${mode}" no reconocido. Modos válidos: architect, code, debug.`);
     streams.delete(id);
     return { ok: false, error: "UNKNOWN_MODE" };
   }
 
-  const modelProfile = modelProfileId ? cfg.models.find((m) => m.id === modelProfileId) : null;
-  let baseUrl = modelProfile ? modelProfile.baseUrl : "";
-  let apiKey = modelProfile ? modelProfile.apiKey || "" : "";
-  let resolvedModel = model;
-  let endpointPath = "/chat/completions";
-  let maxTokens = 4096;
-  let gatewayMode = false;
-
-  if (useFree) {
-    const vg = await freeRouter.resolveVortexGateway(cfg);
-    if (vg) {
-      resolvedModel = "auto_free";
-      baseUrl = vg.url;
-      apiKey = vg.partnerKey || "";
-      endpointPath = "/gateway/ai/v1/chat/completions";
-      maxTokens = vg.partnerKey ? 4096 : 2048;
-      gatewayMode = true;
-    } else {
-      const sel = await freeRouter.selectFreeModelAsync(cfg);
-      if (!sel.error) {
-        resolvedModel = sel.model.id;
-        baseUrl = sel.model.baseUrl;
-        apiKey = sel.model.apiKey || sel.model.partnerKey || "";
-      }
-    }
-  }
-
   const session = {
-    messages: [...messages],
+    messages: Array.isArray(messages) ? [...messages] : [],
     mode: modeKey,
     workspace: workspace || currentWorkspace,
-    iteration: 0,
-    model: resolvedModel, baseUrl, apiKey,
-    endpointPath, maxTokens, gatewayMode,
-    useFree: !!useFree,
-    tierPreference: tierPreference || 1,
-    autoApprove: autoApprove === true,
+    model: providerAdapter.stripModelPrefix(model || ""),
+    modelProfileId: modelProfileId || null,
+    useFree: useFree !== false,
+    autoApprove: modeKey === "code" ? false : autoApprove === true,
   };
   agentSessions.set(id, session);
 
-  emitActivity(sender, id, "thinking", "Thinking", "Analizando solicitud y seleccionando modelo...");
+  emitActivity(sender, id, "thinking", "Thinking", `Iniciando agente (${modeConfig.label})...`);
 
   (async () => {
     let streamEnded = false;
     try {
-      while (session.iteration < MAX_ITERATIONS) {
-        session.iteration++;
-        const systemPrompt = systemPromptForMode(session.mode, { workspacePath: session.workspace });
-        const agentMessages = buildAgentMessages(systemPrompt, session.messages);
-
-        const result = await callModelStream({
-          sender, id,
-          model: session.model, baseUrl: session.baseUrl, apiKey: session.apiKey,
-          messages: agentMessages, signal: controller.signal,
-          onChunk: (chunk) => {
-            if (chunk.content) {
-              notifyStreamingOnce(sender, id);
-              const filtered = stripToolCallBlocks(chunk.content);
-              if (filtered) sender.send("agent:chunk", id, filtered);
-            }
-          },
-          endpointPath: session.endpointPath,
-          maxTokens: session.maxTokens,
-          gatewayMode: session.gatewayMode,
-        });
-
-        if (result.aborted) break;
-        if (!result.ok) {
-          const status = result.status;
-          const retryable = status && [401, 403, 404, 429, 500, 502, 503].includes(status);
-          if (retryable && session.useFree) {
-            freeRouter.markCoolDown(session.model);
-            const localPool = await freeRouter.buildLocalPoolAsync(cfg);
-            const localSel = freeRouter.selectLocalModelAsync(localPool);
-            if (!localSel.error) {
-              session.model = localSel.model.modelId || localSel.model.id;
-              session.baseUrl = localSel.model.baseUrl;
-              session.apiKey = localSel.model.apiKey || "";
-              session.endpointPath = "/chat/completions";
-              session.maxTokens = 4096;
-              session.gatewayMode = false;
-            } else {
-              const sel = await freeRouter.selectFreeModelAsync(cfg);
-              if (!sel.error) {
-                session.model = sel.model.id;
-                session.baseUrl = sel.model.baseUrl;
-                session.apiKey = sel.model.apiKey || sel.model.partnerKey || "";
-                session.endpointPath = sel.model.provider === "vortex_gateway" ? "/gateway/ai/v1/chat/completions" : "/chat/completions";
-                session.maxTokens = sel.model.provider === "vortex_gateway" ? 2048 : 4096;
-                session.gatewayMode = sel.model.provider === "vortex_gateway";
-              } else {
-                emitActivity(sender, id, "error", "Error", "Sin proveedor disponible");
-                sender.send("agent:error", id, result.error);
-                streamEnded = true;
-                break;
-              }
-            }
-            continue;
+      const loopResult = await runAgentLoop({
+        messages: session.messages,
+        mode: session.mode,
+        workspace: session.workspace,
+        maxIterations: MAX_ITERATIONS,
+        autoApprove: session.autoApprove,
+        signal: controller.signal,
+        callLLM: (llmOpts) => {
+          if (session.useFree) {
+            return freeRouter.executeAutoFreeTurn(cfg, {
+              ...llmOpts,
+              stream: true,
+              temperature: 0.3,
+              max_tokens: 4096,
+              allowToolFallback: true,
+            });
           }
-          emitActivity(sender, id, "error", "Error", "Fallo del modelo");
-          sender.send("agent:error", id, result.error);
-          streamEnded = true;
-          break;
+          return callDirectAgentProvider(cfg, session.modelProfileId, session.model, llmOpts);
+        },
+        requestApproval: createApprovalGate(sender, id, controller.signal),
+        onChunk: (text) => {
+          if (typeof text === "string" && text.length > 0) {
+            notifyStreamingOnce(sender, id);
+            sender.send("agent:chunk", id, text);
+          }
+        },
+        onToolCall: (name, args, preview) => {
+          emitActivity(sender, id, "running", "Running", toolDetail(name, args));
+          sender.send("agent:tool_call", id, name, args, preview || {});
+        },
+        onToolResult: (name, result) => {
+          sender.send("agent:tool_result", id, name, result);
+        },
+        onMeta: (meta) => {
+          sender.send("chat:meta", id, meta);
+        },
+        onActivity: (phase, label, detail) => {
+          emitActivity(sender, id, phase, label, detail);
+        },
+      });
+
+      if (loopResult.aborted) {
+        if (loopResult.meta) sender.send("chat:meta", id, loopResult.meta);
+        emitActivity(sender, id, "cancelled", "Cancelled", "Ejecución detenida");
+        sender.send("agent:end", id, true);
+        streamEnded = true;
+      } else if (!loopResult.ok) {
+        if (loopResult.meta) sender.send("chat:meta", id, loopResult.meta);
+        emitActivity(sender, id, "error", "Error", loopResult.errorCode || "Fallo del agente");
+        sender.send("agent:error", id, loopResult.error || "Fallo del agente");
+        streamEnded = true;
+      } else {
+        if (loopResult.summary && loopResult.steps.some((s) => s.tool === "attempt_completion")) {
+          sender.send("agent:chunk", id, loopResult.summary);
         }
-
-        if (controller.signal.aborted) break;
-
-        const toolCalls = parseToolCalls(result.content);
-        if (toolCalls.length === 0) {
-          const cleanContent = stripToolCallBlocks(result.content);
-          if (cleanContent.trim()) {
-            session.messages.push({ role: result.role || "assistant", content: cleanContent });
-          }
-          if (session.mode === "plan") {
-            emitActivity(sender, id, "idle", "Completed", "Plan generado");
-            sender.send("agent:plan", id, cleanContent);
-          } else {
-            emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
-            sender.send("agent:end", id, false);
-          }
-          streamEnded = true;
-          agentSessions.delete(id);
-          streams.delete(id);
-          return;
-        }
-
-        for (const call of toolCalls) {
-          if (controller.signal.aborted) break;
-          emitActivity(sender, id, "running", "Running", toolDetail(call.name, call.arguments));
-          sender.send("agent:tool_call", id, call.name, call.arguments);
-
-          const needsApproval = !session.autoApprove && !isReadOnlyTool(call.name);
-          if (needsApproval) {
-            const pending = { resolve: null, reject: null, aborted: false, tool: call };
-            const p = new Promise((res, rej) => { pending.resolve = res; pending.reject = rej; });
-            confirmPending.set(id, pending);
-            emitActivity(sender, id, "waiting", "Waiting approval", "Esperando confirmación para " + String(call.name || "herramienta"));
-            sender.send("agent:tool_confirm", id, call.name, call.arguments);
-            const timeoutId = setTimeout(() => {
-              pending.aborted = true;
-              pending.reject(new Error("Tiempo de espera agotado para aprobación de herramienta"));
-            }, 120000);
-            try {
-              await p;
-            } catch (_) {
-              // Rejected by user or timeout
-            } finally {
-              clearTimeout(timeoutId);
-              confirmPending.delete(id);
-            }
-            if (pending.aborted) {
-              emitActivity(sender, id, "cancelled", "Cancelled", "Operación cancelada");
-              sender.send("agent:end", id, true);
-              agentSessions.delete(id);
-              streams.delete(id);
-              return;
-            }
-          }
-
-          const toolResult = executeTool(call.name, call.arguments, session.workspace, session.mode);
-          sender.send("agent:tool_result", id, call.name, toolResult);
-          session.messages.push({ role: "assistant", content: `TOOL_CALL{"name":"${call.name}","arguments":${JSON.stringify(call.arguments)}}TOOL_CALL` });
-          const sessionToolText = (() => { try { return typeof toolResult === "string" ? toolResult : JSON.stringify(toolResult); } catch (_) { return String(toolResult); } })();
-          session.messages.push({ role: "user", content: `Resultado de herramienta (${call.name}):\n${sessionToolText}` });
-        }
-      }
-
-      if (!streamEnded) {
-        emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
+        if (loopResult.meta) sender.send("chat:meta", id, loopResult.meta);
+        emitActivity(sender, id, "idle", "Completed", `Completado en ${loopResult.iterations} paso(s)`);
         sender.send("agent:end", id, false);
         streamEnded = true;
       }
     } catch (e) {
       if (!streamEnded) {
-        emitActivity(sender, id, "error", "Error", e.message);
-        sender.send("agent:error", id, e.message);
+        const msg = sanitizeErrorText(e && e.message ? e.message : String(e));
+        emitActivity(sender, id, "error", "Error", msg);
+        sender.send("agent:error", id, msg);
         streamEnded = true;
       }
     } finally {
@@ -1426,7 +1191,9 @@ ipcMain.handle("chat:agent", async (event, { id, model, modelProfileId, messages
   return { ok: true };
 });
 
-ipcMain.handle("chat:agent:confirm", (_, { id, approved }) => {
+ipcMain.handle("chat:agent:confirm", (_, payload, maybeApproved) => {
+  const id = typeof payload === "object" && payload !== null ? payload.id : payload;
+  const approved = typeof payload === "object" && payload !== null ? Boolean(payload.approved) : Boolean(maybeApproved);
   const pending = confirmPending.get(id);
   if (!pending) return { ok: false, error: "No hay confirmación pendiente" };
   pending.aborted = !approved;
@@ -1435,34 +1202,13 @@ ipcMain.handle("chat:agent:confirm", (_, { id, approved }) => {
   return { ok: true };
 });
 
-ipcMain.handle("chat:agent:approve", async (event, { id, plan }) => {
+ipcMain.handle("chat:agent:approve", async (event, payload, maybePlan) => {
+  const id = typeof payload === "object" && payload !== null ? payload.id : payload;
+  const plan = typeof payload === "object" && payload !== null ? payload.plan : maybePlan;
   const sender = event.sender;
-  const session = agentSessions.get(id);
-  if (!session) {
-    const cfg = readConfig();
-    const active = cfg.models.find((m) => m.id === cfg.activeModelId) || {};
-    agentSessions.set(id, {
-      messages: [{ role: "user", content: plan }],
-      mode: "code",
-      workspace: currentWorkspace,
-      iteration: 0,
-      model: active.models?.[active.activeModel] || "",
-      baseUrl: active.baseUrl || "",
-      apiKey: active.apiKey || "",
-      endpointPath: "/chat/completions",
-      maxTokens: 4096,
-      gatewayMode: false,
-      useFree: false,
-      tierPreference: 1,
-      autoApprove: true,
-    });
-  } else {
-    session.mode = "code";
-    session.messages.push({ role: "user", content: `PLAN APROBADO:\n${plan}` });
-  }
-
-  // Re-run the agent loop for this id
-  const s = agentSessions.get(id);
+  const cfg = readConfig();
+  const prev = agentSessions.get(id);
+  const workspace = (prev && prev.workspace) || currentWorkspace;
   const controller = new AbortController();
   streams.set(id, { controller, aborted: false });
 
@@ -1470,98 +1216,70 @@ ipcMain.handle("chat:agent:approve", async (event, { id, plan }) => {
     let streamEnded = false;
     emitActivity(sender, id, "thinking", "Thinking", "Ejecutando plan aprobado...");
     try {
-      while (s.iteration < MAX_ITERATIONS) {
-        s.iteration++;
-        const systemPrompt = systemPromptForMode("code", { workspacePath: s.workspace });
-        const agentMessages = buildAgentMessages(systemPrompt, s.messages);
+      const messages = prev
+        ? [...prev.messages, { role: "user", content: `PLAN APROBADO:\n${plan}` }]
+        : [{ role: "user", content: `PLAN APROBADO:\n${plan}` }];
 
-        const result = await callModelStream({
-          sender, id,
-          model: s.model, baseUrl: s.baseUrl, apiKey: s.apiKey,
-          messages: agentMessages, signal: controller.signal,
-          onChunk: (chunk) => {
-            if (chunk.content) {
-              notifyStreamingOnce(sender, id);
-              const filtered = stripToolCallBlocks(chunk.content);
-              if (filtered) sender.send("agent:chunk", id, filtered);
-            }
-          },
-          endpointPath: s.endpointPath,
-          maxTokens: s.maxTokens,
-          gatewayMode: s.gatewayMode,
-        });
-
-        if (result.aborted) break;
-        if (!result.ok) {
-          emitActivity(sender, id, "error", "Error", "Fallo del modelo");
-          sender.send("agent:error", id, result.error);
-          streamEnded = true;
-          break;
-        }
-
-        if (controller.signal.aborted) break;
-        const toolCalls = parseToolCalls(result.content);
-        if (toolCalls.length === 0) {
-          const cleanContent = stripToolCallBlocks(result.content);
-          if (cleanContent.trim()) {
-            s.messages.push({ role: result.role || "assistant", content: cleanContent });
+      const loopResult = await runAgentLoop({
+        messages,
+        mode: "code",
+        workspace,
+        maxIterations: MAX_ITERATIONS,
+        autoApprove: prev ? prev.autoApprove : false,
+        signal: controller.signal,
+        callLLM: (llmOpts) => freeRouter.executeAutoFreeTurn(cfg, {
+          ...llmOpts,
+          stream: true,
+          temperature: 0.3,
+          max_tokens: 4096,
+          allowToolFallback: true,
+        }),
+        requestApproval: createApprovalGate(sender, id, controller.signal),
+        onChunk: (text) => {
+          if (typeof text === "string" && text.length > 0) {
+            notifyStreamingOnce(sender, id);
+            sender.send("agent:chunk", id, text);
           }
-          emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
-          sender.send("agent:end", id, false);
-          streamEnded = true;
-          agentSessions.delete(id);
-          streams.delete(id);
-          return;
+        },
+        onToolCall: (name, args, preview) => {
+          emitActivity(sender, id, "running", "Running", toolDetail(name, args));
+          sender.send("agent:tool_call", id, name, args, preview || {});
+        },
+        onToolResult: (name, result) => {
+          sender.send("agent:tool_result", id, name, result);
+        },
+        onMeta: (meta) => {
+          sender.send("chat:meta", id, meta);
+        },
+        onActivity: (phase, label, detail) => {
+          emitActivity(sender, id, phase, label, detail);
+        },
+      });
+
+      if (loopResult.aborted) {
+        if (loopResult.meta) sender.send("chat:meta", id, loopResult.meta);
+        emitActivity(sender, id, "cancelled", "Cancelled", "Ejecución detenida");
+        sender.send("agent:end", id, true);
+        streamEnded = true;
+      } else if (!loopResult.ok) {
+        if (loopResult.meta) sender.send("chat:meta", id, loopResult.meta);
+        emitActivity(sender, id, "error", "Error", loopResult.errorCode || "Fallo del agente");
+        sender.send("agent:error", id, loopResult.error || "Fallo del agente");
+        streamEnded = true;
+      } else {
+        if (loopResult.summary && loopResult.steps.some((s) => s.tool === "attempt_completion")) {
+          sender.send("agent:chunk", id, loopResult.summary);
         }
-
-        for (const call of toolCalls) {
-          if (controller.signal.aborted) break;
-          emitActivity(sender, id, "running", "Running", toolDetail(call.name, call.arguments));
-          sender.send("agent:tool_call", id, call.name, call.arguments);
-
-          const needsApproval = !s.autoApprove && !isReadOnlyTool(call.name);
-          if (needsApproval) {
-            const pending = { resolve: null, reject: null, aborted: false, tool: call };
-            const p = new Promise((res, rej) => { pending.resolve = res; pending.reject = rej; });
-            confirmPending.set(id, pending);
-            emitActivity(sender, id, "waiting", "Waiting approval", "Esperando confirmación para " + String(call.name || "herramienta"));
-            sender.send("agent:tool_confirm", id, call.name, call.arguments);
-            const timeoutId = setTimeout(() => {
-              pending.aborted = true;
-              pending.reject(new Error("Tiempo de espera agotado para aprobación de herramienta"));
-            }, 120000);
-            try {
-              await p;
-            } catch (_) {
-              // Rejected by user or timeout
-            } finally {
-              clearTimeout(timeoutId);
-              confirmPending.delete(id);
-            }
-            if (pending.aborted) {
-              sender.send("agent:end", id, true);
-              agentSessions.delete(id);
-              streams.delete(id);
-              return;
-            }
-          }
-
-          const toolResult = executeTool(call.name, call.arguments, s.workspace, s.mode);
-          sender.send("agent:tool_result", id, call.name, toolResult);
-          s.messages.push({ role: "assistant", content: `TOOL_CALL{"name":"${call.name}","arguments":${JSON.stringify(call.arguments)}}TOOL_CALL` });
-          const approveToolText = (() => { try { return typeof toolResult === "string" ? toolResult : JSON.stringify(toolResult); } catch (_) { return String(toolResult); } })();
-          s.messages.push({ role: "user", content: `Resultado de herramienta (${call.name}):\n${approveToolText}` });
-        }
-      }
-      if (!streamEnded) {
-        emitActivity(sender, id, "idle", "Completed", "Respuesta completada");
+        if (loopResult.meta) sender.send("chat:meta", id, loopResult.meta);
+        emitActivity(sender, id, "idle", "Completed", "Plan ejecutado");
         sender.send("agent:end", id, false);
         streamEnded = true;
       }
     } catch (e) {
       if (!streamEnded) {
-        emitActivity(sender, id, "error", "Error", e.message);
-        sender.send("agent:error", id, e.message);
+        const msg = sanitizeErrorText(e && e.message ? e.message : String(e));
+        emitActivity(sender, id, "error", "Error", msg);
+        sender.send("agent:error", id, msg);
         streamEnded = true;
       }
     } finally {
@@ -1859,37 +1577,36 @@ ipcMain.handle("audio:transcribe", async (_, { audioBase64, mimeType }) => {
   }
 });
 
-// ---------- IPC: Auto Free Router ----------
-ipcMain.handle("free:status", async (_, { tierPreference = 1 } = {}) => {
+// ---------- IPC: Auto Free Router (Cloud Free determinista) ----------
+ipcMain.handle("free:status", async () => {
   const cfg = readConfig();
+  const providers = freeRouter.getProvidersHealth(cfg);
   const pool = await freeRouter.buildPoolAsync(cfg);
-  const status = {
+  const selection = await freeRouter.selectFreeModelAsync(cfg);
+  const coolDownObj = {};
+  for (const [k, entry] of freeRouter.coolDown) {
+    coolDownObj[k] = entry.until;
+  }
+  return {
     ok: true,
+    providers,
     pool: pool.map((m) => ({
       id: m.id,
+      modelId: m.modelId,
       name: m.name,
       provider: m.provider,
       tier: m.tier,
       cooledDown: !freeRouter.isCooledDown(m.id),
       source: m.source,
     })),
-    coolDown: {},
+    coolDown: coolDownObj,
     sessionTokenUsage: 0,
     sessionTokenLimit: 0,
-    selected: null,
+    selected: selection.error
+      ? { error: selection.error, message: selection.message }
+      : { model: selection.model.modelId, provider: selection.model.provider, tier: selection.tier, reason: selection.reason },
+    hasFreeProvider: providers.some((p) => p.configured),
   };
-  const selection = await freeRouter.selectFreeModelAsync(cfg);
-  if (!selection.error) {
-    status.selected = { model: selection.model.id, tier: selection.tier, reason: selection.reason };
-  } else {
-    status.selected = { error: selection.error };
-  }
-  // Auto Free listo (cero-config) cuando hay al menos un proveedor $0 disponible.
-  status.hasFreeProvider = !selection.error || pool.length > 0;
-  for (const [id, entry] of freeRouter.coolDown) {
-    status.coolDown[id] = entry.until;
-  }
-  return status;
 });
 
 ipcMain.handle("free:refresh", async () => {
@@ -1902,14 +1619,44 @@ ipcMain.handle("free:refresh", async () => {
   }
 });
 
-ipcMain.handle("free:select", async (_, { tierPreference = 1 } = {}) => {
+ipcMain.handle("free:select", async () => {
   const cfg = readConfig();
   const selection = await freeRouter.selectFreeModelAsync(cfg);
-  if (selection.error) return { ok: false, error: selection.error };
-  return { ok: true, model: { id: selection.model.id, name: selection.model.name, provider: selection.model.provider, tier: selection.tier, baseUrl: selection.model.baseUrl, apiKey: selection.model.apiKey || selection.model.partnerKey || "" } };
+  if (selection.error) return { ok: false, error: selection.error, message: selection.message };
+  // NUNCA devolver apiKey al renderer
+  return {
+    ok: true,
+    tier: selection.tier,
+    model: {
+      id: selection.model.modelId,
+      modelId: selection.model.modelId,
+      name: selection.model.name,
+      provider: selection.model.provider,
+      tier: selection.tier,
+      baseUrl: selection.model.baseUrl,
+    },
+  };
 });
 
-// ---------- IPC: Vortex Gateway (malla autónoma) ----------
+ipcMain.handle("free:health", async () => {
+  const cfg = readConfig();
+  return {
+    ok: true,
+    providers: freeRouter.getProvidersHealth(cfg),
+  };
+});
+
+ipcMain.handle("free:ping", async (_, { provider, apiKey, modelId } = {}) => {
+  const cfg = readConfig();
+  return freeRouter.pingProvider(cfg, provider, { apiKey, modelId });
+});
+
+ipcMain.handle("free:testCascade", async () => {
+  const cfg = readConfig();
+  return freeRouter.testAutoFreeCascade(cfg);
+});
+
+// ---------- IPC: Vortex Gateway (aislado de Auto-Free en esta fase) ----------
 ipcMain.handle("vortex:connect", async (_, { serverUrl, partnerKey }) => {
   try {
     if (!serverUrl) return { ok: false, error: "URL del servidor requerida" };
@@ -1930,7 +1677,7 @@ ipcMain.handle("vortex:connect", async (_, { serverUrl, partnerKey }) => {
   }
 });
 
-ipcMain.handle("vortex:disconnect", (_) => {
+ipcMain.handle("vortex:disconnect", () => {
   try {
     const cfg = readConfig();
     cfg.vortexGateway = { serverUrl: "", partnerKeyEncrypted: "", connectedAt: 0 };
@@ -1941,33 +1688,20 @@ ipcMain.handle("vortex:disconnect", (_) => {
   }
 });
 
-ipcMain.handle("vortex:status", (_) => {
+ipcMain.handle("vortex:status", () => {
   const cfg = readConfig();
   const vg = cfg.vortexGateway;
-  const publicAvailable = freeRouter.resolveVortexGateway
-    ? freeRouter.resolveVortexGateway(cfg) !== null
-    : false;
   return {
     ok: true,
     connected: !!vg && !!vg.serverUrl && !!vg.partnerKeyEncrypted,
-    publicAvailable,
+    publicAvailable: false,
     serverUrl: vg ? vg.serverUrl : null,
     connectedAt: vg ? vg.connectedAt : 0,
   };
 });
 
-ipcMain.handle("vortex:models", async (_) => {
-  const cfg = readConfig();
-  const vg = getVortexGatewayProfile(cfg);
-  if (!vg || !vg.partnerKey) {
-    return { ok: false, error: "Vortex Gateway no conectado" };
-  }
-  try {
-    const models = await freeRouter.fetchVortexGatewayModels(vg.serverUrl, vg.partnerKey);
-    return { ok: true, models };
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
+ipcMain.handle("vortex:models", async () => {
+  return { ok: false, error: "Vortex Gateway deshabilitado en cascada Auto-Free (solo Cloud Free)" };
 });
 
 // ---------- IPC: billing:openProvider (pasarela oficial de pago) ----------
@@ -2003,24 +1737,13 @@ ipcMain.handle("billing:openProvider", async (_, providerId) => {
   }
 });
 
-// ---------- IPC: local LLM discovery ----------
-ipcMain.handle("local:discover", async (_, { customLocalUrl } = {}) => {
-  try {
-    const models = await freeRouter.discoverClientLocalModels(customLocalUrl || "");
-    return { ok: true, models: models.map((m) => ({ id: m.modelId || m.id, name: m.name, provider: m.localProvider || m.provider, baseUrl: m.baseUrl })) };
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
+// ---------- IPC: local LLM discovery (deshabilitado por defecto en esta fase) ----------
+ipcMain.handle("local:discover", async () => {
+  return { ok: true, models: [], disabled: true };
 });
 
-ipcMain.handle("local:models", async (_) => {
-  try {
-    const cfg = readConfig();
-    const pool = await freeRouter.buildLocalPoolAsync(cfg);
-    return { ok: true, models: pool.map((m) => ({ id: m.modelId || m.id, name: m.name, provider: m.localProvider || m.provider, baseUrl: m.baseUrl, tier: m.tier })) };
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
+ipcMain.handle("local:models", async () => {
+  return { ok: true, models: [], disabled: true };
 });
 
 // ---------- IPC: Files (árbol, leer, escribir) ----------
@@ -2165,16 +1888,22 @@ ipcMain.handle("changes:branch", (_, workspace) => {
 // ---------- IPC: Proveedores y entorno ----------
 ipcMain.handle("providers:save", (_, { provider, baseUrl, apiKey, modelId, name }) => {
   try {
+    const provKey = String(provider || "").toLowerCase().trim();
+    const meta = CLOUD_FREE_PROVIDERS[provKey] || null;
     const cfg = readConfig();
-    let existing = cfg.models.find((m) => m.provider === provider && (m.name || m.id) === (name || provider));
+    let existing = cfg.models.find((m) => String(m.provider || "").toLowerCase() === provKey);
+    const cleanKey = String(apiKey || "").trim();
+    const resolvedKey = cleanKey || (existing ? existing.apiKey : "");
+    const resolvedBase = (meta && !isAllowedHost(baseUrl)) ? meta.baseUrl : (baseUrl || (meta ? meta.baseUrl : ""));
+    const resolvedModel = providerAdapter.stripModelPrefix(modelId || "") || (existing && existing.activeModel) || (meta ? meta.defaultModels[0] : null);
     const model = {
-      id: existing ? existing.id : `${provider}-${makeId()}`,
-      name: name || provider,
-      provider,
-      baseUrl: baseUrl || "",
-      apiKey: apiKey || "",
+      id: existing ? existing.id : provKey || `provider-${makeId()}`,
+      name: name || (meta ? meta.name : provKey),
+      provider: provKey,
+      baseUrl: resolvedBase,
+      apiKey: resolvedKey,
       models: [],
-      activeModel: modelId || null,
+      activeModel: resolvedModel,
     };
     if (existing) {
       Object.assign(existing, model);
@@ -2182,31 +1911,50 @@ ipcMain.handle("providers:save", (_, { provider, baseUrl, apiKey, modelId, name 
       cfg.models.push(model);
     }
     writeConfig(cfg);
-    return { ok: true, model: { id: model.id, name: model.name, provider: model.provider, hasKey: !!apiKey, activeModel: model.activeModel } };
+    if (cleanKey) {
+      freeRouter.clearAuthError(provKey);
+    }
+    return {
+      ok: true,
+      model: {
+        id: model.id,
+        name: model.name,
+        provider: model.provider,
+        configured: !!resolvedKey,
+        hasKey: !!resolvedKey,
+        keyLast4: resolvedKey ? resolvedKey.slice(-4) : "",
+        activeModel: model.activeModel,
+      },
+    };
   } catch (e) {
-    return { ok: false, error: e.message };
+    return { ok: false, error: sanitizeErrorText(e.message) };
   }
 });
 
-ipcMain.handle("providers:test", async (_, { provider, baseUrl, apiKey }) => {
-  try {
-    const res = await ipcTestProvider(provider, baseUrl, apiKey);
-    return res;
-  } catch (e) {
-    return { ok: false, error: e.message };
-  }
-});
-
-ipcMain.handle("providers:removeKey", (_, { provider, name }) => {
+ipcMain.handle("providers:test", async (_, { provider, apiKey, modelId } = {}) => {
   try {
     const cfg = readConfig();
-    const target = name || provider;
-    cfg.models = cfg.models.filter((m) => !(m.provider === provider && (m.name || m.id) === target));
-    if (cfg.activeModelId && cfg.models.every((m) => m.id !== cfg.activeModelId)) cfg.activeModelId = null;
+    return await freeRouter.pingProvider(cfg, provider, { apiKey, modelId });
+  } catch (e) {
+    return { ok: false, error: sanitizeErrorText(e.message) };
+  }
+});
+
+ipcMain.handle("providers:removeKey", (_, { provider }) => {
+  try {
+    const provKey = String(provider || "").toLowerCase().trim();
+    const cfg = readConfig();
+    for (const m of cfg.models) {
+      if (String(m.provider || "").toLowerCase() === provKey) {
+        m.apiKey = "";
+        delete m.apiKeyEncrypted;
+      }
+    }
     writeConfig(cfg);
+    freeRouter.clearAuthError(provKey);
     return { ok: true };
   } catch (e) {
-    return { ok: false, error: e.message };
+    return { ok: false, error: sanitizeErrorText(e.message) };
   }
 });
 
@@ -2254,20 +2002,19 @@ ipcMain.handle("ollama:listModels", async () => {
 });
 
 async function ipcTestProvider(provider, baseUrl, apiKey) {
-  const testUrl = new URL((baseUrl || "http://localhost:11434/v1").replace(/\/+$/, '') + "/models").toString();
+  const testUrl = joinApiUrl(baseUrl, "models");
   if (!isAllowedHost(testUrl)) return { ok: false, error: "Host no permitido en lista blanca" };
-  const headers = { Accept: "application/json" };
-  if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+  const headers = providerAdapter.buildProviderHeaders(provider, apiKey, { stream: false });
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 10000);
   try {
-    const res = await fetch(testUrl, { headers, signal: controller.signal });
+    const res = await fetch(testUrl, { headers, signal: controller.signal, redirect: "error" });
     clearTimeout(timer);
-    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-    return { ok: true };
+    if (!res.ok) return { ok: false, status: res.status, error: `HTTP ${res.status}` };
+    return { ok: true, status: res.status };
   } catch (e) {
     clearTimeout(timer);
-    return { ok: false, error: e.message };
+    return { ok: false, error: sanitizeErrorText(e.message) };
   }
 }
 

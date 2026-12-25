@@ -135,8 +135,8 @@ let state = {
   activeModel: null,
   streaming: false,
   abortId: null,
-  autoConfirm: true,
-  mode: "Ask",
+  autoConfirm: false,
+  mode: "Code",
   workspace: null,
   agentPendingId: null,
   attachments: [],
@@ -151,7 +151,7 @@ let state = {
   contextPct: 0,
   modelsCatalog: [],
   favModels: new Set(),
-  approvalMode: "auto",
+  approvalMode: "manual",
   sessionTitle: null,
 };
 
@@ -159,8 +159,14 @@ let state = {
 export function initChat(ogApi) {
   state.ogApi = ogApi;
 
-  // Enviar por botón
-  sendBtn.addEventListener("click", () => sendMessage());
+  // Enviar o detener por botón
+  sendBtn.addEventListener("click", () => {
+    if (state.streaming && state.abortId) {
+      stopGeneration();
+      return;
+    }
+    Promise.resolve(sendMessage()).catch(() => {});
+  });
 
   // Enter envía (Shift+Enter = nueva línea)
   composerInput.addEventListener("keydown", (e) => {
@@ -172,9 +178,9 @@ export function initChat(ogApi) {
   });
   composerInput.addEventListener("input", () => autoResize(composerInput));
 
-  // Modo: popover hacia arriba (Code, Plan, Ask, Debug)
-  modeSelect.addEventListener("click", (e) => {
-    if (e.target.id === "cb-mode-btn") renderModePopover();
+  // Modo: popover hacia arriba (Architect, Code, Debug)
+  modeSelect.addEventListener("click", () => {
+    renderModePopover();
   });
   modeSelect.addEventListener("keydown", (e) => {
     if (e.key === "Escape") closePopover();
@@ -195,40 +201,30 @@ export function initChat(ogApi) {
   });
 
   ;(async () => {
-    let vorConnected = false;
-    let publicAvailable = false;
-    try {
-      const vres = await state.ogApi.vortex.status();
-      vorConnected = !!vres && !!vres.connected;
-      publicAvailable = !!vres && !!vres.publicAvailable;
-    } catch (_) {}
     let st = null;
     try {
       st = await state.ogApi.free.status({ tierPreference: 1 });
     } catch (_) {}
     try {
       const sel = await state.ogApi.free.select({ tierPreference: 1 });
-      if (sel.ok) {
-        state.autoFree = { tier: sel.tier, modelId: sel.model.id, provider: sel.model.provider };
-        state.autoFreeTier = `T${sel.tier}`;
+      if (sel && sel.ok && sel.model) {
+        state.autoFree = { tier: sel.tier || 1, modelId: sel.model.modelId || sel.model.id, provider: sel.model.provider };
+        state.autoFreeTier = `T${sel.tier || 1}`;
         state.autoFreeModelName = sel.model.name;
         state.autoFreeProvider = sel.model.provider;
-        if (sel.model.provider === "vortex_gateway" && vorConnected) {
-          state.autoFreeModelName = sel.model.name + " (Vortex Core)";
-        }
       } else {
-        state.autoFree = null;
+        state.autoFree = { tier: 1, modelId: "auto-free", provider: "auto" };
         state.autoFreeTier = "T1";
         state.autoFreeModelName = null;
         state.autoFreeProvider = null;
       }
     } catch (_) {
-      state.autoFree = null;
+      state.autoFree = { tier: 1, modelId: "auto-free", provider: "auto" };
       state.autoFreeTier = "T1";
       state.autoFreeModelName = null;
       state.autoFreeProvider = null;
     }
-    const hasFreeProvider = !!(st && st.hasFreeProvider) || publicAvailable;
+    const hasFreeProvider = !!(st && st.hasFreeProvider);
     if (!hasFreeProvider) {
       showNoFreeProviderNotice();
     } else {
@@ -276,6 +272,14 @@ export function initChat(ogApi) {
     ogApi.chat.onActivity((payload) => setActivity(payload));
   }
 
+  // ---------- Telemetría Auto-Free por respuesta ----------
+  if (ogApi.chat && typeof ogApi.chat.onMeta === "function") {
+    ogApi.chat.onMeta((id, meta) => {
+      if (id !== state.abortId) return;
+      attachTelemetryBadge(id, meta);
+    });
+  }
+
   // ---------- Streaming estándar ----------
   ogApi.chat.onChunk((id, chunk) => {
     if (id !== state.abortId) return;
@@ -295,18 +299,17 @@ export function initChat(ogApi) {
   // ---------- Agente multipaso ----------
   ogApi.chat.onAgentChunk((id, text) => {
     if (id !== state.abortId) return;
-    const filtered = typeof text === "string" ? text.replace(/TOOL_CALL\{[\s\S]*?\}TOOL_CALL/g, "") : text;
-    if (!filtered) return;
+    if (typeof text !== "string" || text.length === 0) return;
+    const filtered = text
+      .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, "")
+      .replace(/TOOL_CALL\{[\s\S]*?\}TOOL_CALL/g, "");
+    if (filtered.length === 0) return;
     ensureAgentAssistant(id);
     appendAgentText(id, filtered);
     scrollBottom();
   });
-  ogApi.chat.onAgentToolCall((id, name, args) => {
-    createToolCallCard(id, name, args);
-    if (!state.autoConfirm) {
-      state.agentPendingId = id;
-      createToolConfirmCard(id, name, args);
-    }
+  ogApi.chat.onAgentToolCall((id, name, args, preview) => {
+    createToolCallCard(id, name, args, preview);
   });
   ogApi.chat.onAgentToolResult((id, name, result) => {
     updateToolResult(id, name, result);
@@ -316,9 +319,9 @@ export function initChat(ogApi) {
   ogApi.chat.onAgentPlan((id, plan) => {
     createPlanCard(id, plan);
   });
-  ogApi.chat.onAgentToolConfirm((id, name, args) => {
+  ogApi.chat.onAgentToolConfirm((id, name, args, preview) => {
     state.agentPendingId = id;
-    createToolConfirmCard(id, name, args);
+    createToolConfirmCard(id, name, args, preview);
   });
   ogApi.chat.onAgentEnd((id, aborted) => {
     if (id !== state.abortId) return;
@@ -414,6 +417,16 @@ function renderAttachments() {
   });
 }
 
+/* ============ Detener ejecución activa ============ */
+function stopGeneration() {
+  if (!state.streaming || !state.abortId || !state.ogApi) return;
+  try {
+    state.ogApi.chat.abort(state.abortId);
+  } catch (_) {}
+  removeToolConfirmCard(state.abortId);
+  setActivity({ sessionId: state.abortId, phase: "cancelled", label: "Deteniendo", detail: "Cancelando solicitud..." });
+}
+
 /* ============ Envío de mensaje ============ */
 async function sendMessage() {
   let streamingStarted = false;
@@ -437,35 +450,30 @@ async function sendMessage() {
       if (!state.sessionId) return;
     }
 
-    // Construir contenido del mensaje (texto + adjuntos)
-    const contentParts = [];
-    if (text) contentParts.push({ type: "text", text });
-    for (const a of state.attachments) {
-      if (a.type.startsWith("image/")) {
-        contentParts.push({ type: "image_url", image_url: { url: a.dataUrl } });
-      } else {
-        contentParts.push({ type: "text", text: `\n[Archivo adjunto: ${a.name}]\n${a.dataUrl}\n` });
-      }
-    }
-
     const userText = text || `[${state.attachments.length} archivo(s) adjunto(s)]`;
 
     composerInput.value = "";
     composerInput.style.height = "auto";
+    const sentAttachments = state.attachments.slice();
     state.attachments = [];
     renderAttachments();
 
     addMessage("user", userText);
 
-    const messages = [{ role: "user", content: text }];
-    let payloadModel = state.activeModel ? (state.activeModel.models?.[state.activeModel.activeModel] || state.activeModel.activeModel || "") : "";
+    const historyMessages = [];
+    messagesEl.querySelectorAll(".message").forEach((m) => {
+      if (m.classList.contains("error-msg") || m.classList.contains("tool-card") || m.classList.contains("tool-confirm-card")) return;
+      const role = m.classList.contains("user") ? "user" : "assistant";
+      const contentEl = m.querySelector(".msg-content");
+      const txt = contentEl ? contentEl.textContent.trim() : "";
+      if (txt) historyMessages.push({ role, content: txt });
+    });
+    const messages = historyMessages.length > 0 ? historyMessages : [{ role: "user", content: userText }];
+
+    let payloadModel = state.activeModel ? (state.activeModel.activeModel || "") : "";
     let payloadProfileId = state.activeModel ? state.activeModel.id : null;
-    let useFree = false;
-    let tierPreference = 1;
-    if (state.autoFree) {
-      useFree = true;
-      tierPreference = state.autoFree.tier;
-    }
+    let useFree = Boolean(state.autoFree) || !state.activeModel;
+    let tierPreference = state.autoFree ? (state.autoFree.tier || 1) : 1;
 
     const payload = {
       id: state.sessionId || crypto.randomUUID(),
@@ -477,10 +485,10 @@ async function sendMessage() {
       mode: state.mode,
       workspace: state.workspace,
       autoApprove: state.approvalMode === "auto",
-      attachments: state.attachments.slice(),
+      attachments: sentAttachments,
     };
 
-    const tokens = Math.ceil((text || "").length / 4);
+    const tokens = Math.ceil((userText || "").length / 4);
     state.sessionTokens += tokens;
     updateConsumption();
 
@@ -489,12 +497,11 @@ async function sendMessage() {
     state.abortId = payload.id;
     state.agentPendingId = null;
     sendBtn.classList.add("stop");
-    sendBtn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="23" y1="4" x2="1" y2="20"></line><line x1="1" y1="4" x2="23" y2="20"></line></svg>';
+    sendBtn.textContent = "■";
     sendBtn.title = "Detener";
+    sendBtn.setAttribute("aria-label", "Detener");
 
-    const promise = state.mode === "Ask"
-      ? state.ogApi.chat.stream(payload)
-      : state.ogApi.chat.agent(payload);
+    const promise = state.ogApi.chat.agent(payload);
 
     promise.catch((err) => {
       finishStreaming(false, err && err.message ? err.message : String(err));
@@ -656,39 +663,66 @@ function ensureAgentAssistant(id) {
 }
 
 const lastMsgRender = new WeakMap();
+const rawMsgText = new WeakMap();
+const pendingMetaBySession = new Map();
+
+function closeActiveAgentSegment(id) {
+  const open = messagesEl.querySelector(`.agent-stream[data-id="${id}"]`);
+  if (!open) return;
+  const content = open.querySelector(".msg-content");
+  if (content && rawMsgText.has(content)) {
+    const raw = rawMsgText.get(content);
+    if (raw && raw.length > 0) content.innerHTML = markdown(raw);
+  }
+  open.classList.remove("agent-stream");
+  open.classList.add("agent-segment");
+}
+
 function throttledRender(content, text) {
-  content.textContent = text;
   const now = Date.now();
   const last = lastMsgRender.get(content) || 0;
   if (now - last >= 60) {
     lastMsgRender.set(content, now);
     content.innerHTML = markdown(text);
+  } else {
+    content.textContent = text;
   }
 }
+
 function finalizeMessageRender() {
-  messagesEl.querySelectorAll(".msg-content").forEach((c) => {
-    const text = c.textContent || "";
-    if (text) c.innerHTML = markdown(text);
-  });
+  messagesEl
+    .querySelectorAll(".message.assistant:not(.tool-card):not(.tool-confirm-card):not(.plan-card):not(.error-msg) > .msg-content")
+    .forEach((c) => {
+      if (rawMsgText.has(c)) {
+        const raw = rawMsgText.get(c);
+        if (raw && raw.length > 0) c.innerHTML = markdown(raw);
+      }
+    });
 }
 
 function appendAssistantText(text) {
+  if (typeof text !== "string" || text.length === 0) return;
   const el = ensureAssistantMessage();
   const content = el.querySelector(".msg-content");
   const typing = el.querySelector(".typing");
   if (typing) typing.remove();
-  throttledRender(content, (content.textContent || "") + text);
-  state.sessionTokensOut += Math.ceil((text || "").length / 4);
+  const nextRaw = (rawMsgText.get(content) || "") + text;
+  rawMsgText.set(content, nextRaw);
+  throttledRender(content, nextRaw);
+  state.sessionTokensOut += Math.ceil(text.length / 4);
   updateConsumption();
   updateStatusBar();
   scrollBottom();
 }
 
 function appendAgentText(id, text) {
+  if (typeof text !== "string" || text.length === 0) return;
   const el = ensureAgentAssistant(id);
   const content = el.querySelector(".msg-content");
-  throttledRender(content, (content.textContent || "") + text);
-  state.sessionTokensOut += Math.ceil((text || "").length / 4);
+  const nextRaw = (rawMsgText.get(content) || "") + text;
+  rawMsgText.set(content, nextRaw);
+  throttledRender(content, nextRaw);
+  state.sessionTokensOut += Math.ceil(text.length / 4);
   updateConsumption();
   updateStatusBar();
   scrollBottom();
@@ -791,6 +825,12 @@ function finishStreaming(aborted, err) {
 }
 
 function finishAgentStream(aborted) {
+  const finishedId = state.abortId;
+  if (finishedId && pendingMetaBySession.has(finishedId)) {
+    const meta = pendingMetaBySession.get(finishedId);
+    pendingMetaBySession.delete(finishedId);
+    renderTelemetryOnLastAssistant(finishedId, meta);
+  }
   state.streaming = false;
   state.abortId = null;
   state.agentPendingId = null;
@@ -871,7 +911,7 @@ export function setConfig(cfg) {
   state.models = cfg.models || [];
   state.activeModelId = cfg.activeModelId || null;
   state.activeModel = state.models.find((m) => m.id === state.activeModelId) || null;
-  state.approvalMode = (cfg && cfg.settings && cfg.settings.approvalMode === "manual") ? "manual" : "auto";
+  state.approvalMode = (cfg && cfg.settings && cfg.settings.approvalMode === "auto") ? "auto" : "manual";
   updateModelLabel();
   updateAutoButtonLabel();
 }
@@ -937,12 +977,9 @@ function renderModePopover() {
   pop.appendChild(head);
 
   const modes = [
-    { key: "Code", label: "Code", subtitle: "Implementación y pruebas", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 3L9 3 6 6l-3 3 5 5L4 21l5-5L19 12z"/></svg>', color: "#111827" },
-    { key: "Architect", label: "Architect", subtitle: "Arquitectura y ADRs", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><line x1="3" y1="10" x2="3" y2="14"/><line x1="10" y1="6.5" x2="14" y2="6.5"/></svg>', color: "#8B5CF6" },
-    { key: "Plan", label: "Plan", subtitle: "Análisis y pasos", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>', color: "#F97316" },
-    { key: "Debug", label: "Debug", subtitle: "Diagnóstico y correcciones", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><path d="M12 1a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/><path d="M19 10v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/></svg>', color: "#EF4444" },
-    { key: "Orchestrator", label: "Orchestrator", subtitle: "Coordinación multifase", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="9" width="6" height="6" rx="1"/><rect x="15" y="3" width="6" height="6" rx="1"/><rect x="15" y="15" width="6" height="6" rx="1"/><line x1="9" y1="12" x2="12" y2="12"/><line x1="12" y1="12" x2="12" y2="6"/><line x1="12" y1="6" x2="15" y2="6"/><line x1="12" y1="12" x2="12" y2="18"/><line x1="12" y1="18" x2="15" y2="18"/></svg>', color: "#0EA5E9" },
-    { key: "Ask", label: "Ask", subtitle: "Conversacional de solo lectura", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a2.82 2.82 0 0 0 0-4L15.46 3a2.82 2.82 0 0 0-4 0L3 11.26a2.82 2.82 0 0 0 0 4l1.72 1.73"/><circle cx="11" cy="16" r="1"/></svg>', color: "#22C55E" },
+    { key: "Architect", label: "Architect", subtitle: "Solo lectura · Plan técnico estructurado", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><line x1="3" y1="10" x2="3" y2="14"/><line x1="10" y1="6.5" x2="14" y2="6.5"/></svg>', color: "#8B5CF6" },
+    { key: "Code", label: "Code", subtitle: "Lectura, edición controlada y comandos", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-4l-3 3L9 3 6 6l-3 3 5 5L4 21l5-5L19 12z"/></svg>', color: "#111827" },
+    { key: "Debug", label: "Debug", subtitle: "Tests, linters, stacktraces y parches", icon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><path d="M12 1a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/><path d="M19 10v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z"/></svg>', color: "#EF4444" },
   ];
 
   for (const m of modes) {
@@ -1251,12 +1288,22 @@ function showNoFreeProviderNotice() {
   if (existing) return;
   const div = document.createElement("div");
   div.className = "message assistant error-msg no-free-notice";
-  div.innerHTML = `<div class="msg-content"><div style="margin-bottom:8px">No hay proveedor gratuito ($0) configurado. Conecta a Vortex Gateway (Cuenta → Vortex Core) o agrega una llave de OpenRouter, Groq o Gemini en Configuración, o ejecuta Ollama localmente.</div><button class="btn btn-primary btn-sm" id="nb-configure-free">Configurar llave gratuita ($0)</button></div>`;
-  messagesEl.appendChild(div);
-  const btn = div.querySelector("#nb-configure-free");
+  const content = document.createElement("div");
+  content.className = "msg-content";
+  const txt = document.createElement("div");
+  txt.style.marginBottom = "8px";
+  txt.textContent = "NO_FREE_KEYS_CONFIGURED: No hay ninguna clave API gratuita configurada. Ingresa al menos una clave gratuita (recomendado: OpenRouter, Google AI Studio o Cerebras) en Configuración → Auto-Free & Salud de Proveedores.";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "btn btn-primary btn-sm";
+  btn.textContent = "Configurar clave gratuita ($0)";
   btn.addEventListener("click", () => {
-    openSettings();
+    openSettings("aiProviders");
   });
+  content.appendChild(txt);
+  content.appendChild(btn);
+  div.appendChild(content);
+  messagesEl.appendChild(div);
   scrollBottom();
 }
 
@@ -1301,7 +1348,7 @@ const BILLING_PROVIDER_NAMES = {
 function hasProviderKey(providerId) {
   if (!providerId) return false;
   const models = state.models || [];
-  return models.some((m) => m.provider === providerId && m.apiKey);
+  return models.some((m) => m.provider === providerId && Boolean(m.hasApiKey || m.configured || m.apiKey));
 }
 
 function showBillingModal(providerId, providerName) {
@@ -1515,52 +1562,227 @@ export function createPlanCard(id, planText) {
   return card;
 }
 
-export function createToolCallCard(id, toolName, args) {
+/* ---------- Telemetría discreta por respuesta (Proveedor · Modelo · Latencia + Failover) ---------- */
+function renderTelemetryOnLastAssistant(id, meta) {
+  if (!meta || (!meta.providerUsed && !(meta.failoverTrace && meta.failoverTrace.length))) return;
+  const openStream = messagesEl.querySelector(`.agent-stream[data-id="${id}"]`) || messagesEl.querySelector(".message.assistant.streaming");
+  let msgEl = openStream;
+  if (!msgEl) {
+    const segments = messagesEl.querySelectorAll(`.agent-segment[data-id="${id}"]`);
+    msgEl = segments.length ? segments[segments.length - 1] : null;
+  }
+  if (!msgEl) return;
+
+  const existing = msgEl.querySelector(".msg-telemetry-wrap");
+  if (existing) existing.remove();
+
+  const wrap = document.createElement("div");
+  wrap.className = "msg-telemetry-wrap";
+
+  const badge = document.createElement("div");
+  badge.className = "msg-telemetry-badge";
+  const prov = meta.providerUsed || "auto-free";
+  const mod = meta.modelUsed || "—";
+  const lat = Number.isFinite(meta.latencyMs) ? `${meta.latencyMs} ms` : "—";
+  badge.textContent = `${prov} · ${mod} · ${lat}`;
+  wrap.appendChild(badge);
+
+  const trace = Array.isArray(meta.failoverTrace) ? meta.failoverTrace : [];
+  if (trace.length > 0) {
+    const details = document.createElement("details");
+    details.className = "msg-failover-details";
+    const summary = document.createElement("summary");
+    summary.textContent = `Failover (${trace.length} salto${trace.length > 1 ? "s" : ""})`;
+    details.appendChild(summary);
+
+    const list = document.createElement("div");
+    list.className = "msg-failover-list";
+    for (const hop of trace) {
+      const row = document.createElement("div");
+      row.className = "msg-failover-item";
+      row.textContent = `${hop.provider || "?"} · ${hop.model || "?"} · HTTP ${hop.status || 0} · ${hop.reason || "ERROR"} (${hop.latencyMs || 0} ms)`;
+      list.appendChild(row);
+    }
+    details.appendChild(list);
+    wrap.appendChild(details);
+  }
+
+  const actionsBar = msgEl.querySelector(".msg-actions");
+  if (actionsBar) msgEl.insertBefore(wrap, actionsBar);
+  else msgEl.appendChild(wrap);
+}
+
+function attachTelemetryBadge(id, meta) {
+  if (!meta || (!meta.providerUsed && !(meta.failoverTrace && meta.failoverTrace.length))) return;
+  pendingMetaBySession.set(id, meta);
+  const openStream = messagesEl.querySelector(`.agent-stream[data-id="${id}"]`) || messagesEl.querySelector(".message.assistant.streaming");
+  if (openStream) {
+    renderTelemetryOnLastAssistant(id, meta);
+  }
+}
+
+function renderDiffElement(diffText) {
+  const pre = document.createElement("pre");
+  pre.className = "tool-diff tool-diff-pre";
+  const lines = String(diffText || "").split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const span = document.createElement("span");
+    span.className = "tool-diff-line";
+    if (line.startsWith("+") && !line.startsWith("+++")) span.classList.add("tool-diff-add");
+    else if (line.startsWith("-") && !line.startsWith("---")) span.classList.add("tool-diff-del");
+    else if (line.startsWith("@@")) span.classList.add("tool-diff-hunk");
+    else if (line.startsWith("---") || line.startsWith("+++")) span.classList.add("tool-diff-file");
+    span.textContent = line;
+    pre.appendChild(span);
+    if (i < lines.length - 1) {
+      pre.appendChild(document.createTextNode("\n"));
+    }
+  }
+  return pre;
+}
+
+function toolDisplayLabel(toolName, args) {
+  const a = args || {};
+  switch (toolName) {
+    case "list_files": return `list_files · ${a.path || "."}`;
+    case "read_file": return `read_file · ${a.path || ""}${a.start_line ? ` (L${a.start_line}-${a.end_line || ""})` : ""}`;
+    case "search_in_files": return `search_in_files · "${a.query || a.pattern || ""}" en ${a.path || "."}`;
+    case "write_file": return `write_file · ${a.path || ""}`;
+    case "edit_file_block": return `edit_file_block · ${a.path || ""}`;
+    case "run_command": return `run_command · ${a.command || ""}`;
+    case "attempt_completion": return "attempt_completion";
+    default: return `${toolName}`;
+  }
+}
+
+export function createToolCallCard(id, toolName, args, preview) {
+  // Cerrar segmento de texto previo para mantener orden cronológico estricto antes del cierre
+  closeActiveAgentSegment(id);
+
   const card = document.createElement("div");
   card.className = "message assistant tool-card streaming";
   card.dataset.id = id;
   card.dataset.tool = escAttr(toolName);
-  card.innerHTML = `
-    <div class="msg-content">
-      <div class="tool-header">Herramienta</div>
-      <div class="tool-args">${esc(JSON.stringify(args, null, 2))}</div>
-      <div class="tool-status">Ejecutando...</div>
-    </div>`;
+
+  const body = document.createElement("div");
+  body.className = "tool-card-body";
+
+  const headerBar = document.createElement("div");
+  headerBar.className = "tool-header-bar";
+  const titleEl = document.createElement("div");
+  titleEl.className = "tool-header";
+  titleEl.textContent = toolDisplayLabel(toolName, args);
+  const statusEl = document.createElement("span");
+  statusEl.className = "tool-status tool-status-badge tool-status-pending";
+  statusEl.textContent = "Pendiente";
+  headerBar.appendChild(titleEl);
+  headerBar.appendChild(statusEl);
+  body.appendChild(headerBar);
+
+  const argsPre = document.createElement("pre");
+  argsPre.className = "tool-args";
+  argsPre.textContent = JSON.stringify(args || {}, null, 2).slice(0, 1800);
+  body.appendChild(argsPre);
+
+  if (preview && preview.diff) {
+    body.appendChild(renderDiffElement(preview.diff));
+  }
+
+  card.appendChild(body);
   messagesEl.appendChild(card);
   scrollBottom();
   return card;
 }
 
 export function updateToolResult(id, toolName, result) {
-  const sel = `.tool-card[data-id="${id}"][data-tool="${escAttr(toolName)}"]`;
-  let card = messagesEl.querySelector(sel);
+  const cards = messagesEl.querySelectorAll(`.tool-card[data-id="${id}"][data-tool="${escAttr(toolName)}"]`);
+  let card = cards.length ? cards[cards.length - 1] : null;
   if (!card) {
     card = createToolCallCard(id, toolName, {});
   }
   const status = card.querySelector(".tool-status");
-  const ok = result.ok !== false;
-  status.textContent = ok ? "✓ Completado" : "✗ Error";
-  status.style.color = ok ? "var(--sb-accent)" : "#e84141";
-  const argsDiv = card.querySelector(".tool-args");
-  argsDiv.innerHTML += `<div class="tool-result">${ok ? "Resultado:" : "Error:"} <pre>${esc(JSON.stringify(result, null, 2))}</pre></div>`;
+  const ok = result && result.ok !== false;
+  const rejected = Boolean(result && result.rejected);
+  if (status) {
+    status.className = "tool-status tool-status-badge " + (ok ? "tool-status-ok" : rejected ? "tool-status-rejected" : "tool-status-err");
+    status.textContent = ok ? "✓ Completado" : rejected ? "Rechazado" : "Error";
+  }
+
+  const body = card.querySelector(".tool-card-body");
+  if (body) {
+    if (result && result.diff && !body.querySelector(".tool-diff-pre")) {
+      body.appendChild(renderDiffElement(result.diff));
+    }
+    const details = document.createElement("details");
+    details.className = "tool-result-details";
+    const summary = document.createElement("summary");
+    summary.className = "tool-result-summary";
+    summary.textContent = ok ? "Resultado:" : rejected ? "Rechazado:" : "Error:";
+    details.appendChild(summary);
+
+    const pre = document.createElement("pre");
+    pre.className = "tool-result-pre";
+    const serialized = (() => {
+      try { return JSON.stringify(result, null, 2); } catch (_) { return String(result); }
+    })();
+    pre.textContent = serialized.length > 3000 ? serialized.slice(0, 3000) + "\n... [truncado en UI]" : serialized;
+    details.appendChild(pre);
+    body.appendChild(details);
+  }
   card.classList.remove("streaming");
   scrollBottom();
 }
 
-export function createToolConfirmCard(id, toolName, args) {
+export function createToolConfirmCard(id, toolName, args, preview) {
   removeToolConfirmCard(id);
   const card = document.createElement("div");
   card.className = "message assistant tool-confirm-card";
   card.dataset.id = id;
-  card.innerHTML = `
-    <div class="msg-content">
-      <div class="tool-header">Confirmar herramienta (Manual)</div>
-      <div class="tool-args"><strong>${esc(toolName)}</strong><br>${esc(JSON.stringify(args, null, 2))}</div>
-      <div class="tool-actions">
-        <button class="btn btn-primary tool-confirm-yes" data-id="${id}">Ejecutar</button>
-        <button class="btn btn-ghost tool-confirm-no" data-id="${id}">Rechazar</button>
-      </div>
-    </div>`;
+
+  const body = document.createElement("div");
+  body.className = "tool-card-body";
+
+  const headerBar = document.createElement("div");
+  headerBar.className = "tool-header-bar";
+  const header = document.createElement("div");
+  header.className = "tool-header";
+  header.textContent = `Aprobación requerida · ${toolDisplayLabel(toolName, args)}`;
+  const badge = document.createElement("span");
+  badge.className = "tool-status-badge tool-status-pending";
+  badge.textContent = "Pendiente";
+  headerBar.appendChild(header);
+  headerBar.appendChild(badge);
+  body.appendChild(headerBar);
+
+  if (preview && preview.diff) {
+    body.appendChild(renderDiffElement(preview.diff));
+  } else {
+    const pre = document.createElement("pre");
+    pre.className = "tool-args";
+    pre.textContent = JSON.stringify(args || {}, null, 2).slice(0, 2000);
+    body.appendChild(pre);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "tool-actions";
+  const btnApprove = document.createElement("button");
+  btnApprove.type = "button";
+  btnApprove.className = "btn btn-primary tool-confirm-yes";
+  btnApprove.dataset.id = id;
+  btnApprove.textContent = "Aprobar";
+
+  const btnReject = document.createElement("button");
+  btnReject.type = "button";
+  btnReject.className = "btn btn-ghost tool-confirm-no";
+  btnReject.dataset.id = id;
+  btnReject.textContent = "Rechazar";
+
+  actions.appendChild(btnApprove);
+  actions.appendChild(btnReject);
+  body.appendChild(actions);
+
+  card.appendChild(body);
   messagesEl.appendChild(card);
   scrollBottom();
   return card;

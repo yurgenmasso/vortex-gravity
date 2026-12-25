@@ -1,10 +1,10 @@
 const PRESETS = {
-  groq: { name: "Groq", baseUrl: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo" },
-  openai: { name: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "whisper-1" },
-  gemini: { name: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", model: "gemini-pro" },
-  openrouter: { name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/auto" },
-  ollama: { name: "Ollama (Local)", baseUrl: "http://localhost:11434/v1", model: "llama3" },
-  custom: { name: "Personalizado", baseUrl: "", model: "" },
+  cerebras: { name: "Cerebras", baseUrl: "https://api.cerebras.ai/v1", model: "qwen-3.8-27b" },
+  gemini: { name: "Google AI Studio / Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", model: "gemini-helium" },
+  openrouter: { name: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "openrouter/free" },
+  mistral: { name: "Mistral", baseUrl: "https://api.mistral.ai/v1", model: "mistral-small-latest" },
+  groq: { name: "Groq", baseUrl: "https://api.groq.com/openai/v1", model: "openai/gpt-oss-120b" },
+  sambanova: { name: "SambaNova", baseUrl: "https://api.sambanova.ai/v1", model: "gpt-oss-120b" },
 };
 
 let ogApi = null;
@@ -222,7 +222,7 @@ function renderProfiles(cfg) {
     el.className = "profile-item";
     el.dataset.id = m.id;
     const active = cfg.activeModelId === m.id;
-    const hasKey = m.apiKey ? " <span style=\"color:var(--sb-accent);font-size:11px\">[clave cifrada]</span>" : "";
+    const hasKey = (m.hasApiKey || m.configured) ? " <span style=\"color:var(--sb-accent);font-size:11px\">[clave cifrada]</span>" : "";
     el.innerHTML = `
       <div style="flex:1; min-width:0;">
         <div class="p-name">${escapeHtml(m.name)}${active ? ' <span style="color:var(--sb-accent);font-size:11px">(activo)</span>' : ""}${hasKey}</div>
