@@ -30,17 +30,34 @@ jobs:
           node-version: "20"
           cache: "npm"
 
-      - name: Instalar dependencias
-        run: npm install
+      - name: Instalar dependencias (lockfile estricto)
+        run: npm ci
+
+      - name: Ejecutar suite de pruebas (compuerta obligatoria)
+        run: npm test
 
       - name: Compilar instalador NSIS y portable (Windows x64)
         run: npx electron-builder --win --x64 --publish never
 
-      - name: Subir ejecutables como artefactos del workflow
+      - name: Generar dist/SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path "dist\*.exe" -File | Sort-Object Name
+          if (-not $files) { throw "No se encontraron archivos .exe en dist/" }
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash
+            "$h  $($f.Name)"
+          }
+          $lines | Set-Content -Path "dist\SHA256SUMS.txt" -Encoding ascii
+          Get-Content -Path "dist\SHA256SUMS.txt"
+
+      - name: Subir ejecutables y checksums como artefactos del workflow
         uses: actions/upload-artifact@v4
         with:
           name: vortex-gravity-exes
-          path: dist/*.exe
+          path: |
+            dist/*.exe
+            dist/SHA256SUMS.txt
           if-no-files-found: error
 
       - name: Publicar en GitHub Releases
@@ -49,7 +66,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          files: dist/*.exe
+          files: |
+            dist/*.exe
+            dist/SHA256SUMS.txt
           tag_name: ${{ github.event.inputs.version && format('v{0}', github.event.inputs.version) || github.ref_name }}
           name: "VORTEX Gravity ${{ github.event.inputs.version || github.ref_name }}"
           draft: false
